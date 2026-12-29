@@ -79,8 +79,14 @@ interface ActorState {
   swingType: ShotType;
   swingBackhand: boolean;
   lungeTimer: number;
+  lungeDuration: number;
   lungeDx: number;
   lungeDz: number;
+  leapTimer: number;
+  leapDirX: number;
+  leapDirZ: number;
+  leapCooldown: number;
+  leapPuffAcc: number;
   walkPhase: number;
   celebrateTimer: number;
   landingSquash: number;
@@ -861,8 +867,14 @@ export class BadmintonEngine {
       swingType: 'clear',
       swingBackhand: false,
       lungeTimer: 0,
+      lungeDuration: 0.24,
       lungeDx: 0,
       lungeDz: 0,
+      leapTimer: 0,
+      leapDirX: 0,
+      leapDirZ: 1,
+      leapCooldown: 0,
+      leapPuffAcc: 0,
       walkPhase: 0,
       celebrateTimer: 0,
       landingSquash: 0,
@@ -1308,6 +1320,9 @@ export class BadmintonEngine {
       actor.vz = 0;
       actor.swingTimer = 0;
       actor.lungeTimer = 0;
+      actor.leapTimer = 0;
+      actor.leapCooldown = 0;
+      actor.leapPuffAcc = 0;
       actor.stamina = Math.min(100, actor.stamina + 9 + actor.params.staminaRegen * 0.9);
     }
 
@@ -1594,11 +1609,20 @@ export class BadmintonEngine {
       this.pendingDefenseCallout = resolved.callout;
     }
 
-    // Smooth athletic lunge step toward shuttle when reaching out (drains stamina!)
-    if (horizDist > 0.65) {
+    // Athletic wide-stride leap lunge when stretching far for the shuttle (drains stamina!)
+    if (horizDist >= 1.28 && this.playerState.y <= 0.04) {
+      this.triggerWideLeapLunge(
+        'player',
+        this.shuttlePos.x - this.playerState.x,
+        this.shuttlePos.z - this.playerState.z,
+        horizDist,
+        true,
+      );
+    } else if (horizDist > 0.65) {
       const lungeFrac = Math.min(0.62, (horizDist - 0.35) / horizDist);
       this.playerState.lungeDx = (this.shuttlePos.x - this.playerState.x) * lungeFrac;
       this.playerState.lungeDz = (this.shuttlePos.z - this.playerState.z) * lungeFrac;
+      this.playerState.lungeDuration = 0.24;
       this.playerState.lungeTimer = 0.24;
       this.playerState.stamina = Math.max(
         5,
@@ -2479,15 +2503,37 @@ export class BadmintonEngine {
     this.playerState.x += this.playerState.vx * dt;
     this.playerState.z += this.playerState.vz * dt;
 
-    // Smooth lunge offset glide
+    // Smooth athletic lunge glide & trailing dust puffs during wide-stride leap
     if (this.playerState.lungeTimer > 0) {
-      this.playerState.lungeTimer -= dt;
-      this.playerState.x += this.playerState.lungeDx * (dt / 0.24);
-      this.playerState.z += this.playerState.lungeDz * (dt / 0.24);
+      const dur = Math.max(0.18, this.playerState.lungeDuration);
+      this.playerState.lungeTimer = Math.max(0, this.playerState.lungeTimer - dt);
+      this.playerState.x += this.playerState.lungeDx * (dt / dur);
+      this.playerState.z += this.playerState.lungeDz * (dt / dur);
     }
 
     const isDoubles = this.matchFormat === 'doubles';
     const activeHalfW = isDoubles ? DOUBLES_HALF_W : SINGLES_HALF_W;
+
+    // Auto-trigger dramatic chasing wide-stride leap when human sprints/chases a distant shuttle
+    if (
+      this.rallyState === 'rally' &&
+      this.lastHitter === 'ai' &&
+      this.shuttlePos.z > -1.2 &&
+      this.shuttlePos.y < 3.35 &&
+      this.playerState.y <= 0.02 &&
+      this.playerState.leapCooldown <= 0
+    ) {
+      const dlx = this.shuttleLanding.x - this.playerState.x;
+      const dlz = this.shuttleLanding.z - this.playerState.z;
+      const distLanding = Math.hypot(dlx, dlz);
+      const speedNow = Math.hypot(this.playerState.vx, this.playerState.vz);
+      const movingToward =
+        speedNow > 1.85 &&
+        (this.playerState.vx * dlx + this.playerState.vz * dlz) / (speedNow * Math.max(0.1, distLanding)) > 0.45;
+      if (distLanding >= 2.0 && distLanding <= 4.5 && (movingToward || isSinglesAuto)) {
+        this.triggerWideLeapLunge('player', dlx, dlz, distLanding, false);
+      }
+    }
 
     // Clamp player strictly to legal service box only when human is serving
     if (this.isHumanServing()) {
@@ -2656,10 +2702,93 @@ export class BadmintonEngine {
       }
     }
 
-    // Advance swing & celebration timers for all actors
+    // Advance swing, celebration, leap timers & trailing court puffs for all actors
     for (const actor of [this.playerState, this.partnerState, this.aiState, this.aiPartnerState]) {
       if (actor.swingTimer > 0) actor.swingTimer = Math.max(0, actor.swingTimer - dt);
       if (actor.celebrateTimer > 0) actor.celebrateTimer -= dt;
+      if (actor.leapCooldown > 0) actor.leapCooldown = Math.max(0, actor.leapCooldown - dt);
+      if (actor.leapTimer > 0) {
+        actor.leapTimer = Math.max(0, actor.leapTimer - dt);
+        actor.leapPuffAcc += dt;
+        if (actor.leapPuffAcc >= 0.068) {
+          actor.leapPuffAcc = 0;
+          this.spawnPuffs(actor.x - actor.leapDirX * 0.25, 0.08, actor.z - actor.leapDirZ * 0.25, 1, 0.34);
+        }
+      }
+    }
+  }
+
+  private triggerWideLeapLunge(
+    actorKey: ActorKey,
+    rawDx: number,
+    rawDz: number,
+    dist: number,
+    isSaveHit: boolean,
+  ): void {
+    const actor = this.getActorState(actorKey);
+    if (actor.leapCooldown > 0 && !isSaveHit) return;
+    const len = Math.max(0.01, Math.hypot(rawDx, rawDz));
+    const dirX = rawDx / len;
+    const dirZ = rawDz / len;
+    const isHuman = actorKey === 'player';
+    const isPartner = actorKey === 'partner';
+    const fatigue = getFatigueFactor(actor.stamina);
+    const strength = THREE.MathUtils.clamp((dist - 1.1) / 2.2, 0.45, 1.0);
+
+    // Wide horizontal lunge glide distance + low athletic spring hop off the mat
+    const strideLen = THREE.MathUtils.clamp(
+      isSaveHit ? dist * 0.56 : 0.82 + strength * 0.58,
+      0.72,
+      1.42,
+    ) * (0.78 + 0.22 * fatigue.speedMult);
+    const dur = isSaveHit ? 0.34 : 0.38;
+
+    actor.leapDirX = dirX;
+    actor.leapDirZ = dirZ;
+    actor.leapTimer = dur + 0.08;
+    actor.leapCooldown = isSaveHit ? 0.72 : 1.05;
+    actor.leapPuffAcc = 0;
+    actor.lungeDx = dirX * strideLen;
+    actor.lungeDz = dirZ * strideLen;
+    actor.lungeDuration = dur;
+    actor.lungeTimer = dur;
+
+    // Subtle badminton bounding hop (stays grounded/athletic, never cartoonishly tall)
+    if (actor.y <= 0.04 && actor.stamina >= 12) {
+      actor.vy = Math.max(actor.vy, (2.55 + strength * 0.95) * (0.76 + 0.24 * fatigue.powerMult));
+    }
+
+    // Small physical stamina cost for big leaping stretches
+    actor.stamina = Math.max(5, actor.stamina - (3.8 + strength * 2.4) * actor.params.staminaDrain);
+
+    // Push-off dust burst + subtle court friction sparks behind the trailing foot
+    const backX = actor.x - dirX * 0.3;
+    const backZ = actor.z - dirZ * 0.3;
+    this.spawnPuffs(backX, 0.09, backZ, isSaveHit ? 6 : 5, 0.48 + strength * 0.14);
+    this.spawnSparks(
+      _v1.set(backX, 0.12, backZ),
+      isHuman ? 0x5eead4 : isPartner ? 0x38bdf8 : 0xe2e8f0,
+      isSaveHit ? 10 : 7,
+      3.4,
+    );
+
+    // Subtle court dash ripple & audio push-off squeak
+    const isBigReach = dist >= 1.9 || isSaveHit;
+    if (isBigReach && (isHuman || isPartner)) {
+      this.triggerShockwave(_v1.set(actor.x, 0.08, actor.z), isHuman ? 0x34d399 : 0x38bdf8);
+    }
+    this.sound.playLeapLunge(0.62 + strength * 0.38);
+
+    // Camera micro-kick & crisp callout for dramatic leaping saves
+    if (isHuman) {
+      this.fovKick = Math.max(this.fovKick, 1.3 + strength * 0.9);
+      this.shakeTimer = Math.max(this.shakeTimer, 0.1);
+      this.shakeStrength = Math.max(this.shakeStrength, 0.048);
+      if (isSaveHit && dist >= 1.48) {
+        this.showCallout('LUNGE SAVE!', 'Jangkauan Maksimal', 'cyan');
+      }
+    } else if (isPartner && isSaveHit && dist >= 1.42) {
+      this.showCallout('PARTNER SAVE!', 'Langkah Lebar', 'cyan');
     }
   }
 
@@ -2773,12 +2902,34 @@ export class BadmintonEngine {
       actor.vz = THREE.MathUtils.damp(actor.vz, 0, 8.4, dt);
     }
 
+    // Apply physical wide-stride lunge glide for AI actors (partner, rival, rival partner)
+    if (actor.lungeTimer > 0) {
+      const dur = Math.max(0.18, actor.lungeDuration);
+      actor.lungeTimer = Math.max(0, actor.lungeTimer - dt);
+      actor.x += actor.lungeDx * (dt / dur);
+      actor.z += actor.lungeDz * (dt / dur);
+    }
+
     const maxBoundX = isDoubles ? 3.85 : 3.5;
     actor.x = THREE.MathUtils.clamp(actor.x + actor.vx * dt, -maxBoundX, maxBoundX);
     if (isPartner) {
       actor.z = THREE.MathUtils.clamp(actor.z + actor.vz * dt, 0.58, COURT_HALF_L + 0.85);
     } else {
       actor.z = THREE.MathUtils.clamp(actor.z + actor.vz * dt, -COURT_HALF_L - 0.85, -0.58);
+    }
+
+    // Trigger wide-stride chasing leap for AI chasers racing toward a distant shuttle
+    if (
+      incomingToTeam &&
+      isChaser &&
+      this.rallyState === 'rally' &&
+      this.shuttlePos.y < 3.35 &&
+      actor.y <= 0.02 &&
+      actor.leapCooldown <= 0 &&
+      dist >= 1.95 &&
+      dist <= 4.45
+    ) {
+      this.triggerWideLeapLunge(actorKey, dx, dz, dist, false);
     }
 
     const moveMag = Math.hypot(actor.vx, actor.vz);
@@ -2796,7 +2947,7 @@ export class BadmintonEngine {
         actor.y = 0;
         if (actor.vy < -2.2) {
           actor.landingSquash = Math.min(1.0, Math.abs(actor.vy) / 6.2);
-          this.spawnPuffs(actor.x, 0.1, actor.z, 4, 0.44);
+          this.spawnPuffs(actor.x, 0.1, actor.z, actor.leapTimer > 0 ? 6 : 4, 0.48);
         }
         actor.vy = 0;
       }
@@ -2845,6 +2996,15 @@ export class BadmintonEngine {
           (isPartner || this.difficulty !== 'easy');
         if (jumpSmash) {
           actor.vy = actor.params.jumpVelocity * (0.76 + 0.24 * fatigue.powerMult);
+        } else if (reachDist >= 1.18 && actor.y <= 0.04) {
+          // Far-reach leaping lunge save for AI partner / opponents
+          this.triggerWideLeapLunge(
+            actorKey,
+            this.shuttlePos.x - actor.x,
+            this.shuttlePos.z - actor.z,
+            reachDist,
+            true,
+          );
         }
         const primaryOpp = isPartner ? this.aiState : this.playerState;
         const aimSide = primaryOpp.x >= 0 ? -1 : 1;
@@ -3175,7 +3335,28 @@ export class BadmintonEngine {
     let torsoPitchTarget = 0.14;
     let hipYawTarget = 0;
 
-    if (state.y > 0.05) {
+    if (state.leapTimer > 0) {
+      // Dramatic badminton wide-stride leaping lunge / flying save!
+      const localLeapX = isPlayer ? -state.leapDirX : state.leapDirX;
+      const localLeapZ = isPlayer ? -state.leapDirZ : state.leapDirZ;
+      const stretch = THREE.MathUtils.clamp(state.leapTimer / 0.34, 0.25, 1.0);
+      rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, -1.04 * stretch - 0.15, 20, dt);
+      rig.leftKnee.rotation.x = THREE.MathUtils.damp(rig.leftKnee.rotation.x, 0.56, 20, dt);
+      rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, 0.88 * stretch + 0.12, 20, dt);
+      rig.rightKnee.rotation.x = THREE.MathUtils.damp(rig.rightKnee.rotation.x, 0.18, 20, dt);
+      rig.leftAnkle.rotation.x = THREE.MathUtils.damp(rig.leftAnkle.rotation.x, state.y > 0.04 ? 0.32 : -0.22, 18, dt);
+      rig.rightAnkle.rotation.x = THREE.MathUtils.damp(rig.rightAnkle.rotation.x, 0.46, 18, dt);
+      rig.pelvis.position.y = THREE.MathUtils.damp(rig.pelvis.position.y, state.y > 0.04 ? 0.78 : 0.66, 18, dt);
+      rig.pelvis.rotation.z = THREE.MathUtils.damp(
+        rig.pelvis.rotation.z,
+        THREE.MathUtils.clamp(-localLeapX * 0.28, -0.32, 0.32),
+        16,
+        dt,
+      );
+      hipYawTarget = THREE.MathUtils.clamp(localLeapX * 0.34, -0.38, 0.38);
+      rig.pelvis.rotation.y = THREE.MathUtils.damp(rig.pelvis.rotation.y, hipYawTarget, 16, dt);
+      torsoPitchTarget = THREE.MathUtils.clamp(0.32 + localLeapZ * 0.22, 0.18, 0.54);
+    } else if (state.y > 0.05) {
       // Airborne Jump Smash athletic scissor-kick & spine arch!
       const rise = state.vy > 0;
       const airPeak = THREE.MathUtils.clamp(1 - Math.abs(state.vy) / 6.5, 0, 1);

@@ -195,4 +195,41 @@ export class SoundEngine {
       osc.stop(t + 0.3);
     });
   }
+
+  public playLeapLunge(intensity = 0.85): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const vol = Math.max(0.25, Math.min(1.0, intensity));
+
+    // Crisp rubber sneaker push-off squeak on court mat
+    const squeak = this.ctx.createOscillator();
+    const sGain = this.ctx.createGain();
+    squeak.type = 'sine';
+    squeak.frequency.setValueAtTime(2150 + Math.random() * 280, now);
+    squeak.frequency.exponentialRampToValueAtTime(1420, now + 0.095);
+    sGain.gain.setValueAtTime(0.001, now);
+    sGain.gain.linearRampToValueAtTime(0.042 * vol, now + 0.014);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.105);
+    squeak.connect(sGain).connect(this.ctx.destination);
+    squeak.start(now);
+    squeak.stop(now + 0.115);
+
+    // Subtle athletic leap air whoosh
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(420, now);
+      filter.frequency.exponentialRampToValueAtTime(1120, now + 0.16);
+      filter.Q.setValueAtTime(1.2, now);
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, now);
+      nGain.gain.linearRampToValueAtTime(0.068 * vol, now + 0.04);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      src.connect(filter).connect(nGain).connect(this.ctx.destination);
+      src.start(now);
+      src.stop(now + 0.26);
+    }
+  }
 }
