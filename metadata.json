@@ -1,0 +1,6 @@
+{
+  "name": "ShuttleStrike 3D",
+  "description": "Game badminton 3D bergaya turnamen stadion modern dengan karakter berstatistik lengkap, mekanik jump smash, backhand, net shot, dan jurus spesial.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
