@@ -49,6 +49,8 @@ export interface CharacterDef {
 }
 
 export type GameMode = 'quick' | 'tournament' | 'practice';
+export type MatchFormat = 'singles' | 'doubles';
+export type MovementMode = 'manual' | 'auto';
 export type Difficulty = 'easy' | 'medium' | 'hard';
 export type ShotType =
   | 'smash'
@@ -113,13 +115,17 @@ export interface CalloutEvent {
 export interface HudSnapshot {
   phase: GamePhase;
   mode: GameMode;
+  matchFormat: MatchFormat;
+  movementMode: MovementMode;
   difficulty: Difficulty;
   targetPoints: 11 | 21;
   cameraPreset: CameraPreset;
   muted: boolean;
   playerId: CharacterId;
+  partnerId: CharacterId;
   playerHand: 'R' | 'L';
   aiId: CharacterId;
+  aiPartnerId: CharacterId;
   playerScore: number;
   aiScore: number;
   playerSets: number;
@@ -128,12 +134,14 @@ export interface HudSnapshot {
   rallyState: 'serving' | 'rally' | 'dead';
   rallyCount: number;
   playerStamina: number;
+  partnerStamina: number;
   aiStamina: number;
   playerEnergy: number;
   aiEnergy: number;
   playerCanHit: boolean;
   playerNextIsBackhand: boolean;
   playerInServe: boolean;
+  partnerServeActive: boolean;
   lastShotSpeedKmh: number;
   lastShotLabel: string;
   gamePointLabel: string;

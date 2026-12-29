@@ -10,20 +10,28 @@ import {
   CharacterStats,
   Difficulty,
   GameMode,
+  MatchFormat,
+  MovementMode,
 } from '../game/types';
 import { RadarChart } from './RadarChart';
 
 interface CharacterSelectProps {
   playerId: CharacterId;
+  partnerId: CharacterId;
   aiId: CharacterId;
   playerHand: 'R' | 'L';
   mode: GameMode;
+  matchFormat: MatchFormat;
+  movementMode: MovementMode;
   difficulty: Difficulty;
   targetPoints: 11 | 21;
   onSelectPlayer: (id: CharacterId) => void;
+  onSelectPartner: (id: CharacterId) => void;
   onSelectAi: (id: CharacterId) => void;
   onSetHand: (hand: 'R' | 'L') => void;
   onSetMode: (mode: GameMode) => void;
+  onSetFormat: (format: MatchFormat) => void;
+  onSetMovementMode: (mode: MovementMode) => void;
   onSetDifficulty: (diff: Difficulty) => void;
   onSetPoints: (pts: 11 | 21) => void;
   onStart: () => void;
@@ -41,23 +49,31 @@ const STAT_ROWS: { key: keyof CharacterStats; label: string }[] = [
 
 export function CharacterSelect({
   playerId,
+  partnerId,
   aiId,
   playerHand,
   mode,
+  matchFormat,
+  movementMode,
   difficulty,
   targetPoints,
   onSelectPlayer,
+  onSelectPartner,
   onSelectAi,
   onSetHand,
   onSetMode,
+  onSetFormat,
+  onSetMovementMode,
   onSetDifficulty,
   onSetPoints,
   onStart,
   onBack,
 }: CharacterSelectProps) {
   const player = getCharacter(playerId);
+  const partner = getCharacter(partnerId);
   const rival = getCharacter(aiId);
   const metrics = getDerivedCharacterMetrics(player);
+  const isDoubles = matchFormat === 'doubles';
 
   return (
     <div className="fixed inset-0 z-20 flex flex-col bg-[#081018]/86 text-[#f4f7f6] overflow-y-auto">
@@ -98,6 +114,7 @@ export function CharacterSelect({
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               {CHARACTERS.map((char) => {
                 const selected = char.id === playerId;
+                const isPartner = isDoubles && char.id === partnerId;
                 const isRival = char.id === aiId && mode !== 'tournament';
                 const ovr = getOverallRating(char);
                 return (
@@ -133,7 +150,12 @@ export function CharacterSelect({
                     <div className="text-xs text-slate-400 truncate mt-0.5">
                       {char.role} · Tangan {char.hand === 'L' ? 'Kiri' : 'Kanan'}
                     </div>
-                    {isRival && (
+                    {isPartner && (
+                      <div className="text-[11px] font-semibold text-emerald-400 mt-1.5">
+                        Partner AI
+                      </div>
+                    )}
+                    {isRival && !isPartner && (
                       <div className="text-[11px] font-medium text-sky-400 mt-1.5">
                         Lawan saat ini
                       </div>
@@ -147,6 +169,75 @@ export function CharacterSelect({
                 );
               })}
             </div>
+          </div>
+
+          {/* Format Switcher: Singles vs Doubles + Singles Auto-Chase Option */}
+          <div className={`pt-2 border-t border-white/10 grid gap-4 ${isDoubles ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-medium text-slate-400">
+                  Format Pertandingan
+                </span>
+                <span className="text-xs text-emerald-300 font-medium">
+                  {isDoubles ? '2 vs 2 · Partner AI' : '1 vs 1'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#0c1622] border border-white/10">
+                {(
+                  [
+                    { id: 'singles', label: 'Tunggal (1v1)' },
+                    { id: 'doubles', label: 'Ganda (2v2 · AI)' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => onSetFormat(f.id)}
+                    className={`py-2 px-3 text-xs font-bold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      matchFormat === f.id
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {!isDoubles && (
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-medium text-slate-400">
+                    Gerak Pemain (Tunggal)
+                  </span>
+                  <span className="text-xs text-cyan-300 font-medium">
+                    {movementMode === 'auto' ? 'Fokus Pukulan' : 'Kontrol Penuh'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#0c1622] border border-white/10">
+                  {(
+                    [
+                      { id: 'manual', label: 'Manual' },
+                      { id: 'auto', label: 'Auto Kejar Bola' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onSetMovementMode(m.id)}
+                      className={`py-2 px-3 text-xs font-bold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        movementMode === m.id
+                          ? 'bg-cyan-600 text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Match Settings */}
@@ -232,19 +323,49 @@ export function CharacterSelect({
             </div>
           </div>
 
+          {/* Partner AI picker when playing Doubles */}
+          {isDoubles && (
+            <div className="pt-2 border-t border-white/10">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-medium text-emerald-300">
+                  Pilih Partner AI
+                </span>
+                <span className="text-xs text-slate-300">
+                  {partner.name} · OVR {getOverallRating(partner)}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {CHARACTERS.filter((c) => c.id !== playerId).map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => onSelectPartner(c.id)}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                      c.id === partnerId
+                        ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                        : 'bg-[#0c1622] border-white/10 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {c.shortName} · {c.role}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Rival picker (hidden in tournament mode where bracket picks escalating rivals) */}
           {mode !== 'tournament' ? (
             <div className="pt-2 border-t border-white/10">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-medium text-slate-400">
-                  Pilih Lawan
+                  {isDoubles ? 'Pilih Lawan Utama' : 'Pilih Lawan'}
                 </span>
                 <span className="text-xs text-slate-300">
                   {rival.name} · OVR {getOverallRating(rival)}
                 </span>
               </div>
               <div className="flex flex-wrap gap-2">
-                {CHARACTERS.filter((c) => c.id !== playerId).map((c) => (
+                {CHARACTERS.filter((c) => c.id !== playerId && (!isDoubles || c.id !== partnerId)).map((c) => (
                   <button
                     key={c.id}
                     type="button"

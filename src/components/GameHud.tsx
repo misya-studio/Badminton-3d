@@ -3,6 +3,7 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  Footprints,
   Gamepad2,
   Maximize2,
   Minimize2,
@@ -27,6 +28,7 @@ interface GameHudProps {
   hud: HudSnapshot;
   onPause: () => void;
   onToggleMute: () => void;
+  onToggleMovementMode: () => void;
   onChangeCamera: (preset: CameraPreset) => void;
   onShot: (type: ShotType) => void;
   onTouchMove: (x: number, z: number) => void;
@@ -57,6 +59,7 @@ export function GameHud({
   hud,
   onPause,
   onToggleMute,
+  onToggleMovementMode,
   onChangeCamera,
   onShot,
   onTouchMove,
@@ -66,7 +69,12 @@ export function GameHud({
   const [rotateDismissed, setRotateDismissed] = useState(false);
   const { isFullscreen, isPortrait, isCompactLandscape } = useViewportFlags();
   const player = getCharacter(hud.playerId);
+  const partner = getCharacter(hud.partnerId);
   const rival = getCharacter(hud.aiId);
+  const rivalPartner = getCharacter(hud.aiPartnerId);
+  const isDoubles = hud.matchFormat === 'doubles';
+  const playerTeamLabel = isDoubles ? `${player.shortName} / ${partner.shortName}` : player.shortName;
+  const rivalTeamLabel = isDoubles ? `${rival.shortName} / ${rivalPartner.shortName}` : rival.shortName;
   const playerFatigue = getFatigueFactor(hud.playerStamina);
   const rivalFatigue = getFatigueFactor(hud.aiStamina);
   const energyReady = hud.playerEnergy >= 99.5;
@@ -129,6 +137,22 @@ export function GameHud({
           {touchMode ? <Smartphone className="w-3.5 h-3.5" /> : <Gamepad2 className="w-3.5 h-3.5" />}
           <span className="hidden lg:inline">{touchMode ? 'Kontrol HP' : 'Keyboard'}</span>
         </button>
+        {!isDoubles && (
+          <button
+            type="button"
+            onClick={onToggleMovementMode}
+            aria-label={hud.movementMode === 'auto' ? 'Ganti gerak ke manual' : 'Aktifkan auto kejar bola'}
+            title={hud.movementMode === 'auto' ? 'Gerak Auto Kejar Aktif (fokus pukulan)' : 'Gerak Manual'}
+            className={`h-9 px-2.5 rounded-md border flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              hud.movementMode === 'auto'
+                ? 'bg-cyan-700/90 border-cyan-300/70 text-white'
+                : 'bg-[#081018]/85 border-white/15 hover:border-white/35 text-slate-200 hover:text-white'
+            }`}
+          >
+            <Footprints className="w-3.5 h-3.5" />
+            <span>{hud.movementMode === 'auto' ? 'Auto' : 'Manual'}</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={handleToggleFullscreen}
@@ -167,10 +191,10 @@ export function GameHud({
               className="w-1.5 h-6 rounded-sm shrink-0"
               style={{ backgroundColor: player.jerseyColor }}
             />
-            <div className="min-w-[56px] sm:min-w-[84px]">
+            <div className={isDoubles ? 'min-w-[82px] sm:min-w-[120px]' : 'min-w-[56px] sm:min-w-[84px]'}>
               <div className="flex items-center gap-1.5">
-                <span className="font-display text-base sm:text-xl font-extrabold leading-none text-white">
-                  {player.shortName}
+                <span className={`font-display font-extrabold leading-none text-white whitespace-nowrap ${isDoubles ? 'text-xs sm:text-base' : 'text-base sm:text-xl'}`}>
+                  {playerTeamLabel}
                 </span>
                 {hud.server === 'player' && (
                   <span
@@ -180,7 +204,7 @@ export function GameHud({
                 )}
               </div>
               <div className="hidden sm:block text-[10px] text-slate-400 leading-none mt-0.5">
-                {player.countryCode}
+                {isDoubles ? 'TIM KAMU · 2v2' : player.countryCode}
               </div>
             </div>
             <div className="font-mono-nums text-xl sm:text-3xl font-bold text-white leading-none pl-0.5 sm:pl-1">
@@ -196,7 +220,7 @@ export function GameHud({
             <div className="font-mono-nums text-xl sm:text-3xl font-bold text-white leading-none pr-0.5 sm:pr-1">
               {hud.aiScore}
             </div>
-            <div className="min-w-[56px] sm:min-w-[84px] text-right">
+            <div className={`text-right ${isDoubles ? 'min-w-[82px] sm:min-w-[120px]' : 'min-w-[56px] sm:min-w-[84px]'}`}>
               <div className="flex items-center justify-end gap-1.5">
                 {hud.server === 'ai' && (
                   <span
@@ -204,12 +228,12 @@ export function GameHud({
                     title="Giliran servis lawan"
                   />
                 )}
-                <span className="font-display text-base sm:text-xl font-extrabold leading-none text-white">
-                  {rival.shortName}
+                <span className={`font-display font-extrabold leading-none text-white whitespace-nowrap ${isDoubles ? 'text-xs sm:text-base' : 'text-base sm:text-xl'}`}>
+                  {rivalTeamLabel}
                 </span>
               </div>
               <div className="hidden sm:block text-[10px] text-slate-400 leading-none mt-0.5">
-                {rival.countryCode}
+                {isDoubles ? 'TIM LAWAN · 2v2' : rival.countryCode}
               </div>
             </div>
             <span
@@ -281,6 +305,11 @@ export function GameHud({
           {touchMode
             ? 'Ketuk SMASH untuk Servis · CLEAR Tinggi · DROP Pendek'
             : 'Tekan J / Spasi untuk Servis · K Tinggi · L Pendek'}
+        </div>
+      )}
+      {hud.partnerServeActive && (
+        <div className="absolute top-[24%] left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-md bg-[#081018]/85 border border-cyan-400/40 text-xs font-medium text-cyan-200 whitespace-nowrap">
+          Partner AI ({partner.shortName}) bersiap servis...
         </div>
       )}
 
@@ -397,6 +426,16 @@ export function GameHud({
             }}
           />
         </div>
+        {isDoubles && (
+          <div className="flex items-center justify-between text-[9px] sm:text-[10px] mt-1.5 pt-1 border-t border-white/10">
+            <span className="text-teal-300 font-medium truncate">
+              Partner · {partner.shortName}
+            </span>
+            <span className="font-mono-nums font-bold text-slate-200">
+              {hud.partnerStamina}%
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Rival Physical (Fisik) & Energy Meters (also visible on mobile so you can wear them down!) */}

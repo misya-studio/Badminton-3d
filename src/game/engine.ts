@@ -20,6 +20,7 @@ import {
 } from './models';
 import {
   COURT_HALF_L,
+  COURT_W,
   NET_HEIGHT_CENTER,
   SHORT_SERVICE_Z,
   SINGLES_HALF_W,
@@ -35,12 +36,18 @@ import {
   GameMode,
   GamePhase,
   HudSnapshot,
+  MatchFormat,
   MatchStats,
+  MovementMode,
   SavedProgress,
   ShotType,
   TournamentMatch,
 } from './types';
 
+type ActorKey = 'player' | 'partner' | 'ai' | 'aiPartner';
+
+const DOUBLES_HALF_W = COURT_W / 2; // 3.05m outer doubles sidelines
+const DOUBLES_SERVE_BACK_Z = COURT_HALF_L - 0.76; // 5.94m doubles long service line
 const STORAGE_KEY = 'shuttlestrike3d_progress_v1';
 const GRAVITY = 9.81;
 const AIR_DRAG = 0.092; // Calibrated feather shuttlecock aerodynamic drag (fast launch, smooth deceleration, accurate landings)
@@ -242,7 +249,13 @@ export class BadmintonEngine {
   private stadium!: StadiumRefs;
 
   private playerRig!: PlayerRig;
+  private partnerRig!: PlayerRig;
   private aiRig!: PlayerRig;
+  private aiPartnerRig!: PlayerRig;
+  private playerTeamRing!: THREE.Mesh;
+  private partnerTeamRing!: THREE.Mesh;
+  private aiTeamRing!: THREE.Mesh;
+  private aiPartnerTeamRing!: THREE.Mesh;
   private shuttleGroup!: THREE.Group;
   private shuttleGlow!: THREE.Mesh;
   private shuttleShadow!: THREE.Mesh;
@@ -277,12 +290,16 @@ export class BadmintonEngine {
   // Match & phase state
   private phase: GamePhase = 'menu';
   private mode: GameMode = 'quick';
+  private matchFormat: MatchFormat = 'singles';
+  private movementMode: MovementMode = 'manual';
   private difficulty: Difficulty = 'medium';
   private targetPoints: 11 | 21 = 11;
   private cameraPreset: CameraPreset = 'broadcast';
   private playerId: CharacterId = 'raka';
+  private partnerId: CharacterId = 'dara';
   private playerHand: 'R' | 'L' = 'R';
   private aiId: CharacterId = 'sora';
+  private aiPartnerId: CharacterId = 'viktor';
   private tournamentBracket: TournamentMatch[] = [];
   private tournamentRound = 0;
 
@@ -292,9 +309,13 @@ export class BadmintonEngine {
   private playerSets = 0;
   private aiSets = 0;
   private server: 'player' | 'ai' = 'player';
+  private playerServeTurn: 'player' | 'partner' = 'player';
+  private aiServeTurn: 'ai' | 'aiPartner' = 'ai';
+  private lastPointWinner: 'player' | 'ai' | null = null;
   private rallyState: 'serving' | 'rally' | 'dead' = 'serving';
   private rallyCount = 0;
   private lastHitter: 'player' | 'ai' = 'player';
+  private lastHitterActor: ActorKey = 'player';
   private lastShotType: ShotType = 'serve';
   private pendingDefenseCallout: string | null = null;
   private lastShotSpeedKmh = 0;
@@ -303,7 +324,7 @@ export class BadmintonEngine {
   private pointEndTimer = 0;
   private hitCooldown = 0;
 
-  // BWF singles diagonal serve rule state
+  // BWF diagonal serve rule state (scales automatically for singles & doubles)
   private serveInFlight = false;
   private serveSideServer: 'player' | 'ai' = 'player';
   private serveTargetSignX: -1 | 1 = -1;
@@ -313,7 +334,9 @@ export class BadmintonEngine {
 
   // Actors
   private playerState!: ActorState;
+  private partnerState!: ActorState;
   private aiState!: ActorState;
+  private aiPartnerState!: ActorState;
 
   // Shuttle kinematics
   private shuttlePos = new THREE.Vector3(0, 1.3, 4.6);
@@ -347,12 +370,26 @@ export class BadmintonEngine {
   private matchBackhandHits = 0;
   private matchStats: MatchStats | null = null;
 
-  // AI decision memory
+  // AI decision memory (partner, rival, and rival partner)
   private aiTargetX = 0;
   private aiTargetZ = -3.8;
   private aiReactionTimer = 0;
   private aiPlannedShot: ShotType = 'clear';
   private aiWillMiss = false;
+
+  private aiPartnerTargetX = 0.9;
+  private aiPartnerTargetZ = -3.2;
+  private aiPartnerReactionTimer = 0;
+  private aiPartnerPlannedShot: ShotType = 'clear';
+  private aiPartnerWillMiss = false;
+  private aiClaimedBy: 'ai' | 'aiPartner' = 'ai';
+
+  private partnerTargetX = -0.9;
+  private partnerTargetZ = 3.1;
+  private partnerReactionTimer = 0;
+  private partnerPlannedShot: ShotType = 'clear';
+  private partnerWillMiss = false;
+  private partnerClaiming = false;
 
   // Input state
   private keys = new Set<string>();
@@ -382,6 +419,8 @@ export class BadmintonEngine {
     this.targetPoints = this.progress.preferredPoints;
     this.sound.setMuted(this.progress.muted);
     this.aiId = this.pickDefaultRival(this.playerId);
+    this.partnerId = this.pickDefaultPartner([this.playerId, this.aiId]);
+    this.aiPartnerId = this.pickDefaultPartner([this.playerId, this.aiId, this.partnerId]);
 
     this.isSoftwareGl = (() => {
       try {
@@ -434,6 +473,27 @@ export class BadmintonEngine {
   private pickDefaultRival(pid: CharacterId): CharacterId {
     const order: CharacterId[] = ['sora', 'raka', 'viktor', 'dara', 'arjun', 'meiling'];
     return order.find((id) => id !== pid) ?? 'sora';
+  }
+
+  private pickDefaultPartner(exclude: CharacterId[]): CharacterId {
+    const order: CharacterId[] = ['dara', 'viktor', 'meiling', 'arjun', 'sora', 'raka'];
+    return order.find((id) => !exclude.includes(id)) ?? 'dara';
+  }
+
+  private ensureDistinctDoublesIds(): void {
+    if (this.aiId === this.playerId) {
+      this.aiId = this.pickDefaultRival(this.playerId);
+    }
+    if (this.partnerId === this.playerId || this.partnerId === this.aiId) {
+      this.partnerId = this.pickDefaultPartner([this.playerId, this.aiId]);
+    }
+    if (
+      this.aiPartnerId === this.playerId ||
+      this.aiPartnerId === this.partnerId ||
+      this.aiPartnerId === this.aiId
+    ) {
+      this.aiPartnerId = this.pickDefaultPartner([this.playerId, this.partnerId, this.aiId]);
+    }
   }
 
   private initScene(): void {
@@ -557,11 +617,9 @@ export class BadmintonEngine {
     this.landingInner.position.y = 0.024;
     this.scene.add(this.landingInner);
 
-    // Subtle non-glaring diagonal service box indicator (visible while serving)
-    const boxW = SINGLES_HALF_W;
-    const boxL = COURT_HALF_L - SHORT_SERVICE_Z;
+    // Subtle non-glaring diagonal service box indicator (unit 1x1 scaled dynamically for singles & doubles)
     this.serveBoxFill = new THREE.Mesh(
-      new THREE.PlaneGeometry(boxW, boxL),
+      new THREE.PlaneGeometry(1, 1),
       new THREE.MeshBasicMaterial({
         color: 0x34d399,
         transparent: true,
@@ -574,10 +632,10 @@ export class BadmintonEngine {
     this.scene.add(this.serveBoxFill);
 
     const borderPts = [
-      new THREE.Vector3(-boxW / 2, 0, -boxL / 2),
-      new THREE.Vector3(boxW / 2, 0, -boxL / 2),
-      new THREE.Vector3(boxW / 2, 0, boxL / 2),
-      new THREE.Vector3(-boxW / 2, 0, boxL / 2),
+      new THREE.Vector3(-0.5, 0, -0.5),
+      new THREE.Vector3(0.5, 0, -0.5),
+      new THREE.Vector3(0.5, 0, 0.5),
+      new THREE.Vector3(-0.5, 0, 0.5),
     ];
     this.serveBoxBorder = new THREE.LineLoop(
       new THREE.BufferGeometry().setFromPoints(borderPts),
@@ -724,20 +782,66 @@ export class BadmintonEngine {
     }
   }
 
+  private createTeamRing(colorHex: number): THREE.Mesh {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.45, 0.52, 28),
+      new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.014;
+    return ring;
+  }
+
   private initActors(): void {
+    this.ensureDistinctDoublesIds();
     if (this.playerRig) this.scene.remove(this.playerRig.root);
+    if (this.partnerRig) this.scene.remove(this.partnerRig.root);
     if (this.aiRig) this.scene.remove(this.aiRig.root);
+    if (this.aiPartnerRig) this.scene.remove(this.aiPartnerRig.root);
 
     const pChar = getCharacter(this.playerId);
+    const ptChar = getCharacter(this.partnerId);
     const aChar = getCharacter(this.aiId);
+    const apChar = getCharacter(this.aiPartnerId);
+    const isDoubles = this.matchFormat === 'doubles';
 
     this.playerRig = createPlayerRig(pChar, -1, this.shadowTex, this.maxAniso, this.playerHand);
+    this.partnerRig = createPlayerRig(ptChar, -1, this.shadowTex, this.maxAniso, ptChar.hand);
     this.aiRig = createPlayerRig(aChar, 1, this.shadowTex, this.maxAniso, aChar.hand);
-    this.scene.add(this.playerRig.root);
-    this.scene.add(this.aiRig.root);
+    this.aiPartnerRig = createPlayerRig(apChar, 1, this.shadowTex, this.maxAniso, apChar.hand);
 
-    this.playerState = this.createActorState(pChar.id, 0, 4.1);
-    this.aiState = this.createActorState(aChar.id, 0, -4.1);
+    // Subtle ground rings to distinguish teams clearly in 2v2 Doubles
+    this.playerTeamRing = this.createTeamRing(0x34d399);
+    this.partnerTeamRing = this.createTeamRing(0x2dd4bf);
+    this.aiTeamRing = this.createTeamRing(0xf43f5e);
+    this.aiPartnerTeamRing = this.createTeamRing(0x38bdf8);
+    this.playerRig.root.add(this.playerTeamRing);
+    this.partnerRig.root.add(this.partnerTeamRing);
+    this.aiRig.root.add(this.aiTeamRing);
+    this.aiPartnerRig.root.add(this.aiPartnerTeamRing);
+
+    this.playerTeamRing.visible = isDoubles;
+    this.partnerTeamRing.visible = isDoubles;
+    this.aiTeamRing.visible = isDoubles;
+    this.aiPartnerTeamRing.visible = isDoubles;
+    this.partnerRig.root.visible = isDoubles;
+    this.aiPartnerRig.root.visible = isDoubles;
+
+    this.scene.add(this.playerRig.root);
+    this.scene.add(this.partnerRig.root);
+    this.scene.add(this.aiRig.root);
+    this.scene.add(this.aiPartnerRig.root);
+
+    this.playerState = this.createActorState(pChar.id, isDoubles ? 1.05 : 0, isDoubles ? 3.2 : 4.1);
+    this.partnerState = this.createActorState(ptChar.id, -1.05, 4.65);
+    this.aiState = this.createActorState(aChar.id, isDoubles ? -1.05 : 0, isDoubles ? -3.2 : -4.1);
+    this.aiPartnerState = this.createActorState(apChar.id, 1.05, -4.65);
     this.syncRigTransforms();
   }
 
@@ -798,12 +902,45 @@ export class BadmintonEngine {
     this.playerHand = getCharacter(id).hand;
     this.progress.preferredHand = this.playerHand;
     saveProgress(this.progress);
-    if (this.aiId === id) {
-      this.aiId = this.pickDefaultRival(id);
-    }
+    this.ensureDistinctDoublesIds();
     this.initActors();
     this.resetRallyPositions('player');
     this.emitHud(true);
+  }
+
+  public selectPartner(id: CharacterId): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    if (id === this.playerId) return;
+    this.partnerId = id;
+    if (this.aiId === id) {
+      this.aiId = this.pickDefaultRival(this.playerId === id ? this.aiPartnerId : this.playerId);
+    }
+    this.ensureDistinctDoublesIds();
+    this.initActors();
+    this.resetRallyPositions('player');
+    this.emitHud(true);
+  }
+
+  public setMatchFormat(format: MatchFormat): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.matchFormat = format;
+    this.ensureDistinctDoublesIds();
+    this.initActors();
+    this.resetRallyPositions('player');
+    this.emitHud(true);
+  }
+
+  public setMovementMode(mode: MovementMode): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    this.movementMode = mode;
+    this.emitHud(true);
+  }
+
+  public toggleMovementMode(): void {
+    this.setMovementMode(this.movementMode === 'auto' ? 'manual' : 'auto');
   }
 
   public setPlayerHand(hand: 'R' | 'L'): void {
@@ -822,6 +959,7 @@ export class BadmintonEngine {
     this.sound.playUiClick();
     if (id === this.playerId) return;
     this.aiId = id;
+    this.ensureDistinctDoublesIds();
     this.initActors();
     this.resetRallyPositions('player');
     this.emitHud(true);
@@ -868,10 +1006,11 @@ export class BadmintonEngine {
     this.emitHud(true);
   }
 
-  public startNewMatch(overrideMode?: GameMode): void {
+  public startNewMatch(overrideMode?: GameMode, overrideFormat?: MatchFormat): void {
     this.sound.unlock();
     this.sound.playUiClick();
     if (overrideMode) this.mode = overrideMode;
+    if (overrideFormat) this.matchFormat = overrideFormat;
 
     if (this.mode === 'tournament') {
       this.tournamentBracket = createTournamentBracket(this.playerId);
@@ -883,6 +1022,7 @@ export class BadmintonEngine {
       this.tournamentRound = 0;
     }
 
+    this.ensureDistinctDoublesIds();
     this.beginMatchRound();
   }
 
@@ -924,16 +1064,28 @@ export class BadmintonEngine {
     this.lastShotSpeedKmh = 0;
     this.lastShotLabel = '';
     this.server = 'player';
+    this.playerServeTurn = 'player';
+    this.aiServeTurn = 'ai';
+    this.lastPointWinner = null;
     this.phase = 'playing';
     this.resetRallyPositions('player');
 
     if (this.mode === 'tournament') {
       const roundName = this.tournamentBracket[this.tournamentRound]?.roundName ?? '';
-      this.showBanner(roundName.toUpperCase(), 'amber');
+      this.showBanner(
+        this.matchFormat === 'doubles' ? `GANDA · ${roundName.toUpperCase()}` : roundName.toUpperCase(),
+        'amber',
+      );
     } else if (this.mode === 'practice') {
-      this.showBanner('MODE LATIHAN', 'cyan');
+      this.showBanner(
+        this.matchFormat === 'doubles' ? 'LATIHAN GANDA 2v2' : 'MODE LATIHAN',
+        'cyan',
+      );
     } else {
-      this.showBanner('MULAI PERTANDINGAN!', 'emerald');
+      this.showBanner(
+        this.matchFormat === 'doubles' ? 'GANDA 2v2 DIMULAI!' : 'MULAI PERTANDINGAN!',
+        'emerald',
+      );
     }
     this.emitHud(true);
   }
@@ -1052,6 +1204,33 @@ export class BadmintonEngine {
     return rightSide ? 1 : -1;
   }
 
+  private getActorState(key: ActorKey): ActorState {
+    if (key === 'player') return this.playerState;
+    if (key === 'partner') return this.partnerState;
+    if (key === 'ai') return this.aiState;
+    return this.aiPartnerState;
+  }
+
+  private getActorCharId(key: ActorKey): CharacterId {
+    if (key === 'player') return this.playerId;
+    if (key === 'partner') return this.partnerId;
+    if (key === 'ai') return this.aiId;
+    return this.aiPartnerId;
+  }
+
+  private getActiveServerActor(): ActorKey {
+    if (this.matchFormat === 'singles') return this.server;
+    return this.server === 'player' ? this.playerServeTurn : this.aiServeTurn;
+  }
+
+  private isHumanServing(): boolean {
+    return (
+      this.rallyState === 'serving' &&
+      this.server === 'player' &&
+      (this.matchFormat === 'singles' || this.playerServeTurn === 'player')
+    );
+  }
+
   private resetRallyPositions(server: 'player' | 'ai'): void {
     this.server = server;
     this.rallyState = 'serving';
@@ -1061,44 +1240,76 @@ export class BadmintonEngine {
     this.rallyCount = 0;
     this.netClippedThisFlight = false;
     this.hitCooldown = 0;
-    this.serveWaitTimer = server === 'ai' ? 1.25 : 0;
+    this.partnerClaiming = false;
 
-    // True BWF diagonal singles alignment:
-    // Even score => both players stand in their own RIGHT court (player +X, AI -X)
-    // Odd score  => both players stand in their own LEFT court  (player -X, AI +X)
+    const isDoubles = this.matchFormat === 'doubles';
+    const activeServer = this.getActiveServerActor();
+    this.serveWaitTimer =
+      activeServer === 'player' ? 0 : activeServer === 'partner' ? 1.15 : 1.25;
+
+    // True BWF diagonal alignment:
+    // Even score => both active players stand in their own RIGHT court (player +X, AI -X)
+    // Odd score  => both active players stand in their own LEFT court  (player -X, AI +X)
     const serverScore = server === 'player' ? this.playerScore : this.aiScore;
     const rightSide = serverScore % 2 === 0;
 
-    const px = rightSide ? 1.15 : -1.15;
-    const ax = rightSide ? -1.15 : 1.15;
+    if (!isDoubles) {
+      const px = rightSide ? 1.15 : -1.15;
+      const ax = rightSide ? -1.15 : 1.15;
 
-    this.playerState.x = px;
-    this.playerState.y = 0;
-    this.playerState.z = server === 'player' ? 3.2 : 3.9;
-    this.playerState.vx = 0;
-    this.playerState.vy = 0;
-    this.playerState.vz = 0;
-    this.playerState.swingTimer = 0;
-    this.playerState.lungeTimer = 0;
+      this.playerState.x = px;
+      this.playerState.y = 0;
+      this.playerState.z = server === 'player' ? 3.2 : 3.9;
+      this.aiState.x = ax;
+      this.aiState.y = 0;
+      this.aiState.z = server === 'ai' ? -3.2 : -3.9;
+    } else {
+      const pBoxX = rightSide ? 0.95 : -0.95;
+      const aBoxX = rightSide ? -0.95 : 0.95;
+      const pOtherX = -pBoxX * 0.92;
+      const aOtherX = -aBoxX * 0.92;
 
-    this.aiState.x = ax;
-    this.aiState.y = 0;
-    this.aiState.z = server === 'ai' ? -3.2 : -3.9;
-    this.aiState.vx = 0;
-    this.aiState.vy = 0;
-    this.aiState.vz = 0;
-    this.aiState.swingTimer = 0;
-    this.aiState.lungeTimer = 0;
+      if (server === 'player') {
+        // Serving team: server near short service line, teammate directly behind
+        const serverActor = this.playerServeTurn === 'player' ? this.playerState : this.partnerState;
+        const backActor = this.playerServeTurn === 'player' ? this.partnerState : this.playerState;
+        serverActor.x = pBoxX;
+        serverActor.z = 2.45;
+        backActor.x = pOtherX * 0.52;
+        backActor.z = 4.65;
 
-    // Between-point breather: recover partial stamina based on each character's Stamina stat
-    this.playerState.stamina = Math.min(
-      100,
-      this.playerState.stamina + 9 + this.playerState.params.staminaRegen * 0.9,
-    );
-    this.aiState.stamina = Math.min(
-      100,
-      this.aiState.stamina + 9 + this.aiState.params.staminaRegen * 0.9,
-    );
+        // Receiving team: receiver diagonally across, partner covers back/other side
+        this.aiState.x = aBoxX;
+        this.aiState.z = -3.35;
+        this.aiPartnerState.x = aOtherX * 1.15;
+        this.aiPartnerState.z = -4.85;
+      } else {
+        // AI team serving
+        const serverActor = this.aiServeTurn === 'ai' ? this.aiState : this.aiPartnerState;
+        const backActor = this.aiServeTurn === 'ai' ? this.aiPartnerState : this.aiState;
+        serverActor.x = aBoxX;
+        serverActor.z = -2.45;
+        backActor.x = aOtherX * 0.52;
+        backActor.z = -4.65;
+
+        // Player team receiving (human takes diagonal serve cleanly!)
+        this.playerState.x = pBoxX;
+        this.playerState.z = 3.35;
+        this.partnerState.x = pOtherX * 1.15;
+        this.partnerState.z = 4.85;
+      }
+    }
+
+    // Zero velocities & timers and give between-point stamina recovery for all actors
+    for (const actor of [this.playerState, this.partnerState, this.aiState, this.aiPartnerState]) {
+      actor.y = 0;
+      actor.vx = 0;
+      actor.vy = 0;
+      actor.vz = 0;
+      actor.swingTimer = 0;
+      actor.lungeTimer = 0;
+      actor.stamina = Math.min(100, actor.stamina + 9 + actor.params.staminaRegen * 0.9);
+    }
 
     this.positionShuttleForServe();
     this.shuttleVel.set(0, 0, 0);
@@ -1106,15 +1317,17 @@ export class BadmintonEngine {
   }
 
   private positionShuttleForServe(): void {
-    const actor = this.server === 'player' ? this.playerState : this.aiState;
-    const dir = this.server === 'player' ? -1 : 1;
+    const serverKey = this.getActiveServerActor();
+    const actor = this.getActorState(serverKey);
+    const isPlayerSide = serverKey === 'player' || serverKey === 'partner';
+    const dir = isPlayerSide ? -1 : 1;
     const hand =
-      this.server === 'player'
+      serverKey === 'player'
         ? this.playerHand
-        : getCharacter(this.aiId).hand;
+        : getCharacter(this.getActorCharId(serverKey)).hand;
     const handX = hand === 'L' ? -0.36 : 0.36;
     this.shuttlePos.set(
-      actor.x + (this.server === 'player' ? handX : -handX),
+      actor.x + (isPlayerSide ? handX : -handX),
       1.18,
       actor.z + dir * 0.45,
     );
@@ -1153,6 +1366,7 @@ export class BadmintonEngine {
     if (winner === 'player') {
       this.playerScore += 1;
       this.playerState.celebrateTimer = 0.9;
+      if (this.matchFormat === 'doubles') this.partnerState.celebrateTimer = 0.9;
       this.sound.playPointChime(true);
       this.sound.playCrowdCheer(0.85);
       const winLabel =
@@ -1162,7 +1376,9 @@ export class BadmintonEngine {
           ? `${reason} — POIN!`
           : reason === 'OUT'
             ? 'BOLA KELUAR — POIN!'
-            : 'POIN UNTUKMU!';
+            : this.matchFormat === 'doubles'
+              ? 'POIN TIMMU!'
+              : 'POIN UNTUKMU!';
       this.showCallout(
         winLabel,
         `${this.playerScore} - ${this.aiScore}`,
@@ -1171,6 +1387,7 @@ export class BadmintonEngine {
     } else {
       this.aiScore += 1;
       this.aiState.celebrateTimer = 0.9;
+      if (this.matchFormat === 'doubles') this.aiPartnerState.celebrateTimer = 0.9;
       this.sound.playPointChime(false);
       this.sound.playCrowdCheer(0.45);
       this.showCallout(
@@ -1180,6 +1397,15 @@ export class BadmintonEngine {
       );
     }
 
+    // Rotate doubles server cleanly when service switches back to a team
+    if (this.matchFormat === 'doubles' && this.lastPointWinner !== null && this.lastPointWinner !== winner) {
+      if (winner === 'player') {
+        this.playerServeTurn = this.playerServeTurn === 'player' ? 'partner' : 'player';
+      } else {
+        this.aiServeTurn = this.aiServeTurn === 'ai' ? 'aiPartner' : 'ai';
+      }
+    }
+    this.lastPointWinner = winner;
     this.server = winner;
     this.emitHud(true);
   }
@@ -1273,21 +1499,24 @@ export class BadmintonEngine {
     return { x, z };
   }
 
-  private isBackhandSide(side: 'player' | 'ai'): boolean {
-    const actor = side === 'player' ? this.playerState : this.aiState;
-    const hand = side === 'player' ? this.playerHand : getCharacter(this.aiId).hand;
+  private isBackhandSide(actorKey: ActorKey): boolean {
+    const actor = this.getActorState(actorKey);
+    const isPlayerSide = actorKey === 'player' || actorKey === 'partner';
+    const hand =
+      actorKey === 'player'
+        ? this.playerHand
+        : getCharacter(this.getActorCharId(actorKey)).hand;
     const dx = this.shuttlePos.x - actor.x;
-    if (side === 'player') {
+    if (isPlayerSide) {
       // Facing -Z: right-hander forehand is +X, backhand is -X
       return hand === 'R' ? dx < -0.18 : dx > 0.18;
-    } else {
-      // Facing +Z: right-hander forehand is -X, backhand is +X
-      return hand === 'R' ? dx > 0.18 : dx < -0.18;
     }
+    // Facing +Z: right-hander forehand is -X, backhand is +X
+    return hand === 'R' ? dx > 0.18 : dx < -0.18;
   }
 
   private canPlayerHitShuttle(): boolean {
-    if (this.rallyState === 'serving') return this.server === 'player';
+    if (this.rallyState === 'serving') return this.isHumanServing();
     if (this.rallyState !== 'rally') return false;
     if (this.lastHitter === 'player' || this.hitCooldown > 0) return false;
     if (this.shuttlePos.z < -0.15) return false;
@@ -1302,9 +1531,9 @@ export class BadmintonEngine {
   private attemptPlayerShot(requested: ShotType): void {
     const pChar = getCharacter(this.playerId);
 
-    // Handle serve! Always obeys diagonal singles service box rules
+    // Handle serve! Obeys BWF diagonal singles/doubles service box rules
     if (this.rallyState === 'serving') {
-      if (this.server !== 'player') return;
+      if (!this.isHumanServing()) return;
       const steer = this.getAimSteerX();
       this.pendingServeDepth =
         requested === 'clear'
@@ -1485,16 +1714,21 @@ export class BadmintonEngine {
   }
 
   private executeShot(
-    side: 'player' | 'ai',
+    actorKey: ActorKey,
     type: ShotType,
     steerX: number,
     quality: 'PERFECT' | 'GOOD' | 'EARLY',
     isBackhand: boolean,
     isJump: boolean,
   ): void {
-    const actor = side === 'player' ? this.playerState : this.aiState;
+    const side: 'player' | 'ai' =
+      actorKey === 'player' || actorKey === 'partner' ? 'player' : 'ai';
+    const isHuman = actorKey === 'player';
+    const isPartner = actorKey === 'partner';
+    const isDoubles = this.matchFormat === 'doubles';
+    const actor = this.getActorState(actorKey);
     const opp = side === 'player' ? this.aiState : this.playerState;
-    const char = getCharacter(side === 'player' ? this.playerId : this.aiId);
+    const char = getCharacter(this.getActorCharId(actorKey));
     const params = actor.params;
     const toDir = side === 'player' ? -1 : 1; // direction toward opponent court along Z
 
@@ -1508,6 +1742,7 @@ export class BadmintonEngine {
     this.netClippedThisFlight = false;
     this.hitCooldown = 0.28;
     this.lastHitter = side;
+    this.lastHitterActor = actorKey;
     this.lastShotType = type;
     this.rallyCount += 1;
 
@@ -1533,7 +1768,7 @@ export class BadmintonEngine {
     if (type === 'special') {
       actor.energy = 0;
       actor.energyWasFull = false;
-      if (side === 'player') this.matchPlayerSpecials += 1;
+      if (isHuman) this.matchPlayerSpecials += 1;
       // Sora special instantly refreshes stamina!
       if (char.id === 'sora') {
         actor.stamina = 100;
@@ -1541,6 +1776,10 @@ export class BadmintonEngine {
       // Arjun special drains opponent stamina!
       if (char.id === 'arjun') {
         opp.stamina = Math.max(10, opp.stamina - 32);
+        if (isDoubles) {
+          const opp2 = side === 'player' ? this.aiPartnerState : this.partnerState;
+          opp2.stamina = Math.max(10, opp2.stamina - 22);
+        }
       }
     } else {
       const eGain =
@@ -1550,7 +1789,7 @@ export class BadmintonEngine {
       actor.energy = Math.min(100, actor.energy + eGain);
       if (actor.energy >= 99.5 && !actor.energyWasFull) {
         actor.energyWasFull = true;
-        if (side === 'player') {
+        if (isHuman) {
           this.sound.playEnergyReady();
           this.showBanner(`SPECIAL SIAP — ${char.specialName.toUpperCase()} [E]`, 'amber');
         }
@@ -1558,14 +1797,15 @@ export class BadmintonEngine {
     }
 
     // Choose target landing coordinate on opponent side (fatigue slightly widens scatter!)
-    const maxSafeX = SINGLES_HALF_W - 0.34;
+    const activeHalfW = isDoubles ? DOUBLES_HALF_W : SINGLES_HALF_W;
+    const maxSafeX = activeHalfW - (isDoubles ? 0.32 : 0.34);
     const fatigueScatterBoost = 1 + (1 - fatigue.accuracyMult) * 1.45;
     const scatter =
       (Math.random() - 0.5) *
       params.controlScatter *
       (isBackhand ? 1.25 : 0.9) *
       fatigueScatterBoost;
-    let targetX = THREE.MathUtils.clamp(steerX * 2.05 + scatter, -maxSafeX, maxSafeX);
+    let targetX = THREE.MathUtils.clamp(steerX * (isDoubles ? 2.45 : 2.05) + scatter, -maxSafeX, maxSafeX);
     let targetZ = 3.8 * toDir;
     let flightTime = 1.0;
     let trailHex = 0xf8fafc;
@@ -1573,29 +1813,29 @@ export class BadmintonEngine {
     let speedMultiplier = 1.0;
 
     if (type === 'serve') {
-      // Strict BWF diagonal singles service box targeting
+      // Strict BWF diagonal service box targeting (scales to doubles width & short back line)
       this.serveInFlight = true;
       this.serveSideServer = side;
       this.serveTargetSignX = this.getServeTargetSignX(side);
       const boxSign = this.serveTargetSignX;
-      const boxCenterX = boxSign * (SINGLES_HALF_W * 0.5);
-      const halfSpanX = SINGLES_HALF_W * 0.5 - 0.28;
+      const boxCenterX = boxSign * (activeHalfW * 0.5);
+      const halfSpanX = activeHalfW * 0.5 - 0.28;
       targetX = THREE.MathUtils.clamp(
         boxCenterX + steerX * halfSpanX,
-        boxSign > 0 ? 0.28 : -SINGLES_HALF_W + 0.28,
-        boxSign > 0 ? SINGLES_HALF_W - 0.28 : -0.28,
+        boxSign > 0 ? 0.28 : -activeHalfW + 0.28,
+        boxSign > 0 ? activeHalfW - 0.28 : -0.28,
       );
       if (this.pendingServeDepth === 'short') {
-        targetZ = (SHORT_SERVICE_Z + 0.34 + Math.random() * 0.38) * toDir;
+        targetZ = (SHORT_SERVICE_Z + 0.32 + Math.random() * 0.35) * toDir;
         flightTime = 1.06;
         displayLabel = 'SERVIS PENDEK';
       } else if (this.pendingServeDepth === 'high') {
-        targetZ = (5.25 + Math.random() * 0.85) * toDir;
-        flightTime = 1.72;
+        targetZ = (isDoubles ? 4.85 + Math.random() * 0.65 : 5.25 + Math.random() * 0.85) * toDir;
+        flightTime = isDoubles ? 1.6 : 1.72;
         displayLabel = 'SERVIS TINGGI';
       } else {
-        targetZ = (3.15 + Math.random() * 1.25) * toDir;
-        flightTime = 1.28;
+        targetZ = (isDoubles ? 2.85 + Math.random() * 1.15 : 3.15 + Math.random() * 1.25) * toDir;
+        flightTime = 1.26;
         displayLabel = 'SERVIS SILANG';
       }
       trailHex = 0xdbeafe;
@@ -1749,7 +1989,7 @@ export class BadmintonEngine {
     this.lastShotSpeedKmh = radarKmh;
     this.lastShotLabel = displayLabel;
 
-    if (side === 'player' && (type === 'smash' || type === 'special') && radarKmh > this.matchFastestSmash) {
+    if (isHuman && (type === 'smash' || type === 'special') && radarKmh > this.matchFastestSmash) {
       this.matchFastestSmash = radarKmh;
     }
 
@@ -1788,10 +2028,30 @@ export class BadmintonEngine {
     }
 
     const tiredTag = fatigue.level === 'exhausted' ? ' · LELAH' : '';
-    const defenseNote = side === 'player' ? this.pendingDefenseCallout : null;
-    if (side === 'player') this.pendingDefenseCallout = null;
+    const defenseNote = isHuman ? this.pendingDefenseCallout : null;
+    if (isHuman) this.pendingDefenseCallout = null;
 
-    if (defenseNote) {
+    if (isPartner) {
+      if (type === 'special') {
+        this.hitstopTimer = 0.05;
+        this.shakeTimer = 0.22;
+        this.shakeStrength = 0.18;
+        this.fovKick = 4.2;
+        this.showCallout(`PARTNER ${char.specialName.toUpperCase()}!`, `${radarKmh} km/h`, 'cyan');
+      } else if (type === 'smash') {
+        this.hitstopTimer = isJump ? 0.032 : 0.018;
+        this.shakeTimer = 0.12;
+        this.shakeStrength = 0.1;
+        this.fovKick = 2.0;
+        this.showCallout('PARTNER SMASH!', `${radarKmh} km/h`, 'cyan');
+      } else if (type === 'drive') {
+        this.showCallout('PARTNER DRIVE!', `${radarKmh} km/h`, 'cyan');
+      } else if (type === 'net') {
+        this.showCallout('PARTNER NET!', 'Tutup Depan', 'emerald');
+      } else if (type === 'lift') {
+        this.showCallout('PARTNER LIFT!', 'Bola Tinggi Belakang', 'cyan');
+      }
+    } else if (defenseNote) {
       this.showCallout(
         defenseNote,
         type === 'drive'
@@ -1812,7 +2072,7 @@ export class BadmintonEngine {
       this.shakeTimer = isJump ? 0.18 : 0.11;
       this.shakeStrength = isJump ? 0.16 : 0.09;
       this.fovKick = isJump ? 3.8 : 2.0;
-      if (side === 'player') {
+      if (isHuman) {
         this.showCallout(
           isJump ? 'JUMP SMASH!' : 'SMASH!',
           `${radarKmh} km/h${isBackhand ? ' · BACKHAND' : ''}${tiredTag}`,
@@ -1823,42 +2083,78 @@ export class BadmintonEngine {
       this.shakeTimer = 0.06;
       this.shakeStrength = 0.04;
       this.fovKick = 1.1;
-      if (side === 'player') {
+      if (isHuman) {
         this.showCallout(
           isBackhand ? 'BACKHAND DRIVE!' : 'DRIVE!',
           `${radarKmh} km/h${tiredTag}`,
           'cyan',
         );
       }
-    } else if (type === 'lift' && side === 'player') {
+    } else if (type === 'lift' && isHuman) {
       this.showCallout(
         isBackhand ? 'BACKHAND LIFT!' : 'LIFT!',
         `Bola Tinggi Belakang${tiredTag}`,
         'cyan',
       );
-    } else if (side === 'player' && quality === 'PERFECT') {
+    } else if (isHuman && quality === 'PERFECT') {
       this.showCallout(
         isBackhand ? 'BACKHAND PERFECT!' : 'PERFECT!',
         displayLabel,
         'emerald',
       );
-    } else if (side === 'player' && isBackhand) {
+    } else if (isHuman && isBackhand) {
       this.showCallout('BACKHAND', displayLabel, 'cyan');
     }
 
     // Update predicted landing & prepare AI reaction immediately
     predictLanding(this.shuttlePos, this.shuttleVel, this.shuttleLanding);
     if (side === 'player') {
-      this.prepareAiResponse();
+      this.prepareOpponentAiResponse();
+      this.partnerClaiming = false;
+    } else if (isDoubles) {
+      this.preparePartnerAiResponse();
     }
 
     this.emitHud(true);
   }
 
-  private prepareAiResponse(): void {
+  private chooseRealisticAiShot(actor: ActorState, isPartner: boolean): ShotType {
     const diff = this.difficulty;
-    const aiChar = getCharacter(this.aiId);
-    const statSpeed = aiChar.stats.speed / 100;
+    const incomingSmash = this.lastShotType === 'smash' || this.lastShotType === 'special';
+    if (this.mode === 'practice' && !isPartner) {
+      return incomingSmash
+        ? Math.random() < 0.7 ? 'lift' : 'drive'
+        : Math.random() < 0.65 ? 'clear' : 'drop';
+    }
+    if (incomingSmash) {
+      // Realistic smash defense: never smash back!
+      const rs = Math.random();
+      return rs < 0.42 ? 'lift' : rs < 0.68 ? 'net' : rs < 0.9 ? 'drive' : 'clear';
+    }
+    if (actor.energy >= 99.5 && (isPartner || diff !== 'easy') && Math.random() < 0.55) {
+      return 'special';
+    }
+    const nearNet = Math.abs(this.shuttleLanding.z) < 2.35;
+    if (this.lastShotType === 'net' || nearNet) {
+      const rf = Math.random();
+      return rf < 0.44 ? 'net' : rf < 0.84 ? 'lift' : 'drive';
+    }
+    if (this.lastShotType === 'drive') {
+      const rd = Math.random();
+      return rd < 0.48 ? 'drive' : rd < 0.74 ? 'lift' : rd < 0.88 ? 'net' : 'drop';
+    }
+    if (Math.abs(this.shuttleLanding.z) > 4.85) {
+      return Math.random() < 0.58 ? 'clear' : 'drop';
+    }
+    const smashChance = isPartner ? 0.36 : diff === 'hard' ? 0.44 : diff === 'medium' ? 0.3 : 0.14;
+    const r = Math.random();
+    return r < smashChance ? 'smash' : r < 0.64 ? 'drop' : r < 0.82 ? 'drive' : 'clear';
+  }
+
+  private prepareOpponentAiResponse(): void {
+    const diff = this.difficulty;
+    const isDoubles = this.matchFormat === 'doubles';
+    const activeHalfW = isDoubles ? DOUBLES_HALF_W : SINGLES_HALF_W;
     const baseDelay =
       this.mode === 'practice'
         ? 0.15
@@ -1867,9 +2163,7 @@ export class BadmintonEngine {
           : diff === 'medium'
             ? 0.24
             : 0.15;
-    this.aiReactionTimer = Math.max(0.08, baseDelay - statSpeed * 0.06);
 
-    // Slight realistic chance AI fails to chase down an ultra-fast special or corner smash
     const smashPressure =
       this.lastShotType === 'special'
         ? 0.34
@@ -1884,56 +2178,90 @@ export class BadmintonEngine {
           : diff === 'medium'
             ? 0.85
             : 0.42;
-    this.aiWillMiss = Math.random() < smashPressure * diffResist;
-
     const jitter = diff === 'easy' ? 0.45 : diff === 'medium' ? 0.22 : 0.08;
+
+    // Decide which rival chases in 2v2 Doubles
+    if (isDoubles) {
+      const d1 = Math.hypot(this.shuttleLanding.x - this.aiState.x, this.shuttleLanding.z - this.aiState.z);
+      const d2 = Math.hypot(
+        this.shuttleLanding.x - this.aiPartnerState.x,
+        this.shuttleLanding.z - this.aiPartnerState.z,
+      );
+      this.aiClaimedBy = d1 <= d2 ? 'ai' : 'aiPartner';
+    } else {
+      this.aiClaimedBy = 'ai';
+    }
+
+    const aiChar = getCharacter(this.aiId);
+    this.aiReactionTimer = Math.max(0.08, baseDelay - (aiChar.stats.speed / 100) * 0.06);
+    this.aiWillMiss = Math.random() < smashPressure * diffResist;
     this.aiTargetX = THREE.MathUtils.clamp(
       this.shuttleLanding.x + (Math.random() - 0.5) * jitter,
-      -SINGLES_HALF_W + 0.15,
-      SINGLES_HALF_W - 0.15,
+      -activeHalfW + 0.18,
+      activeHalfW - 0.18,
     );
     this.aiTargetZ = THREE.MathUtils.clamp(
       this.shuttleLanding.z + (Math.random() - 0.5) * jitter,
       -COURT_HALF_L + 0.2,
       -0.65,
     );
-    if (this.aiWillMiss) {
-      // Lag behind slightly on the side opposite to the shuttle
-      this.aiTargetX *= 0.55;
-    }
+    if (this.aiWillMiss && this.aiClaimedBy === 'ai') this.aiTargetX *= 0.55;
+    this.aiPlannedShot = this.chooseRealisticAiShot(this.aiState, false);
 
-    // Decide realistic tactical shot choice based on incoming shot & court zone
-    const incomingSmash = this.lastShotType === 'smash' || this.lastShotType === 'special';
-    if (this.mode === 'practice') {
-      this.aiPlannedShot = incomingSmash
-        ? Math.random() < 0.7 ? 'lift' : 'drive'
-        : Math.random() < 0.65 ? 'clear' : 'drop';
-    } else if (incomingSmash) {
-      // Realistic smash defense: never smash back!
-      const rs = Math.random();
-      this.aiPlannedShot =
-        rs < 0.42 ? 'lift' : rs < 0.68 ? 'net' : rs < 0.9 ? 'drive' : 'clear';
-    } else if (this.aiState.energy >= 99.5 && diff !== 'easy' && Math.random() < 0.52) {
-      this.aiPlannedShot = 'special';
-    } else if (this.lastShotType === 'net' || this.shuttleLanding.z > -2.3) {
-      const rf = Math.random();
-      this.aiPlannedShot = rf < 0.42 ? 'net' : rf < 0.84 ? 'lift' : 'drive';
-    } else if (this.lastShotType === 'drive') {
-      const rd = Math.random();
-      this.aiPlannedShot = rd < 0.46 ? 'drive' : rd < 0.72 ? 'lift' : rd < 0.88 ? 'net' : 'drop';
-    } else if (this.shuttleLanding.z < -4.8) {
-      this.aiPlannedShot = Math.random() < 0.58 ? 'clear' : 'drop';
-    } else {
-      const r = Math.random();
-      this.aiPlannedShot =
-        r < (diff === 'hard' ? 0.44 : diff === 'medium' ? 0.3 : 0.14)
-          ? 'smash'
-          : r < 0.64
-            ? 'drop'
-            : r < 0.82
-              ? 'drive'
-              : 'clear';
+    if (isDoubles) {
+      const apChar = getCharacter(this.aiPartnerId);
+      this.aiPartnerReactionTimer = Math.max(0.08, baseDelay - (apChar.stats.speed / 100) * 0.06);
+      this.aiPartnerWillMiss = Math.random() < smashPressure * diffResist;
+      this.aiPartnerTargetX = THREE.MathUtils.clamp(
+        this.shuttleLanding.x + (Math.random() - 0.5) * jitter,
+        -activeHalfW + 0.18,
+        activeHalfW - 0.18,
+      );
+      this.aiPartnerTargetZ = THREE.MathUtils.clamp(
+        this.shuttleLanding.z + (Math.random() - 0.5) * jitter,
+        -COURT_HALF_L + 0.2,
+        -0.65,
+      );
+      if (this.aiPartnerWillMiss && this.aiClaimedBy === 'aiPartner') {
+        this.aiPartnerTargetX *= 0.55;
+      }
+      this.aiPartnerPlannedShot = this.chooseRealisticAiShot(this.aiPartnerState, false);
     }
+  }
+
+  private preparePartnerAiResponse(): void {
+    const ptChar = getCharacter(this.partnerId);
+    const statSpeed = ptChar.stats.speed / 100;
+    this.partnerReactionTimer = Math.max(0.08, 0.21 - statSpeed * 0.06);
+    this.partnerWillMiss = Math.random() < (this.lastShotType === 'special' ? 0.16 : 0.04);
+
+    // Smart claiming: partner covers balls clearly closer to partner or front net when player is deep
+    const dPlayer = Math.hypot(
+      this.shuttleLanding.x - this.playerState.x,
+      this.shuttleLanding.z - this.playerState.z,
+    );
+    const dPartner = Math.hypot(
+      this.shuttleLanding.x - this.partnerState.x,
+      this.shuttleLanding.z - this.partnerState.z,
+    );
+    const netBallWhilePlayerDeep =
+      this.shuttleLanding.z < 2.55 &&
+      this.playerState.z > 3.2 &&
+      this.partnerState.z < 2.8;
+    const clearlyPartnerSide = dPartner + 0.52 < dPlayer;
+    this.partnerClaiming = netBallWhilePlayerDeep || clearlyPartnerSide;
+
+    this.partnerTargetX = THREE.MathUtils.clamp(
+      this.shuttleLanding.x,
+      -DOUBLES_HALF_W + 0.18,
+      DOUBLES_HALF_W - 0.18,
+    );
+    this.partnerTargetZ = THREE.MathUtils.clamp(
+      this.shuttleLanding.z,
+      0.65,
+      COURT_HALF_L - 0.2,
+    );
+    this.partnerPlannedShot = this.chooseRealisticAiShot(this.partnerState, true);
   }
 
   // -------------------- VFX Pools --------------------
@@ -2100,12 +2428,54 @@ export class BadmintonEngine {
     this.hitCooldown = Math.max(0, this.hitCooldown - dt);
     this.crowdExcite = Math.max(0.06, this.crowdExcite - dt * 0.5);
 
-    // 1. Update Player movement (affected by real physical fatigue!)
-    const move = this.getMoveInput();
+    // 1. Update Player movement (manual, or smart auto-chase in singles when toggled!)
+    const rawMove = this.getMoveInput();
+    const isSinglesAuto =
+      this.matchFormat === 'singles' &&
+      this.movementMode === 'auto' &&
+      Math.hypot(rawMove.x, rawMove.z) < 0.08;
     const pFatigue = getFatigueFactor(this.playerState.stamina);
     const pSpeed = this.playerState.params.moveSpeed * pFatigue.speedMult;
-    this.playerState.vx = THREE.MathUtils.damp(this.playerState.vx, move.x * pSpeed, 9.2, dt);
-    this.playerState.vz = THREE.MathUtils.damp(this.playerState.vz, move.z * pSpeed, 9.2, dt);
+    let targetVx = rawMove.x * pSpeed;
+    let targetVz = rawMove.z * pSpeed;
+
+    if (isSinglesAuto) {
+      let goalX = this.playerState.x;
+      let goalZ = this.playerState.z;
+      if (this.rallyState === 'rally') {
+        if (this.lastHitter === 'ai' && this.shuttlePos.z > -2.6) {
+          // Smart auto-chase toward predicted shuttle landing with slight reach offset
+          goalX = THREE.MathUtils.clamp(
+            this.shuttleLanding.x,
+            -SINGLES_HALF_W - 0.15,
+            SINGLES_HALF_W + 0.15,
+          );
+          goalZ = THREE.MathUtils.clamp(
+            this.shuttleLanding.z,
+            0.78,
+            COURT_HALF_L + 0.18,
+          );
+        } else {
+          // Smooth base recovery between shots so player stays ready for the next rally
+          goalX = 0;
+          goalZ = 3.7;
+        }
+      }
+      const dx = goalX - this.playerState.x;
+      const dz = goalZ - this.playerState.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.12) {
+        const autoSpd = Math.min(pSpeed, dist * 5.2);
+        targetVx = (dx / dist) * autoSpd;
+        targetVz = (dz / dist) * autoSpd;
+      } else {
+        targetVx = 0;
+        targetVz = 0;
+      }
+    }
+
+    this.playerState.vx = THREE.MathUtils.damp(this.playerState.vx, targetVx, 9.2, dt);
+    this.playerState.vz = THREE.MathUtils.damp(this.playerState.vz, targetVz, 9.2, dt);
     this.playerState.x += this.playerState.vx * dt;
     this.playerState.z += this.playerState.vz * dt;
 
@@ -2116,19 +2486,26 @@ export class BadmintonEngine {
       this.playerState.z += this.playerState.lungeDz * (dt / 0.24);
     }
 
-    // Clamp player strictly to legal service box while serving, or full court apron during rally
-    if (this.rallyState === 'serving' && this.server === 'player') {
+    const isDoubles = this.matchFormat === 'doubles';
+    const activeHalfW = isDoubles ? DOUBLES_HALF_W : SINGLES_HALF_W;
+
+    // Clamp player strictly to legal service box only when human is serving
+    if (this.isHumanServing()) {
       const serverRight = this.playerScore % 2 === 0;
-      const minX = serverRight ? 0.2 : -SINGLES_HALF_W + 0.2;
-      const maxX = serverRight ? SINGLES_HALF_W - 0.2 : -0.2;
+      const minX = serverRight ? 0.2 : -activeHalfW + 0.2;
+      const maxX = serverRight ? activeHalfW - 0.2 : -0.2;
       this.playerState.x = THREE.MathUtils.clamp(this.playerState.x, minX, maxX);
       this.playerState.z = THREE.MathUtils.clamp(
         this.playerState.z,
         SHORT_SERVICE_Z + 0.22,
-        COURT_HALF_L - 0.25,
+        (isDoubles ? DOUBLES_SERVE_BACK_Z : COURT_HALF_L) - 0.25,
       );
     } else {
-      this.playerState.x = THREE.MathUtils.clamp(this.playerState.x, -3.7, 3.7);
+      this.playerState.x = THREE.MathUtils.clamp(
+        this.playerState.x,
+        isDoubles ? -3.95 : -3.7,
+        isDoubles ? 3.95 : 3.7,
+      );
       this.playerState.z = THREE.MathUtils.clamp(this.playerState.z, 0.58, COURT_HALF_L + 1.0);
     }
 
@@ -2161,19 +2538,27 @@ export class BadmintonEngine {
       }
     }
 
-    // 2. Update AI movement & decision making
-    this.stepAi(dt);
+    // 2. Update AI actors (opponent + doubles partners)
+    this.stepAiActor('ai', dt);
+    if (isDoubles) {
+      this.stepAiActor('aiPartner', dt);
+      this.stepAiActor('partner', dt);
+    }
 
     // 3. Handle Rally States
     if (this.rallyState === 'serving') {
       this.positionShuttleForServe();
-      if (this.server === 'ai') {
+      const serverActor = this.getActiveServerActor();
+      if (serverActor !== 'player') {
         this.serveWaitTimer -= dt;
         if (this.serveWaitTimer <= 0) {
           const r = Math.random();
-          this.pendingServeDepth = r < 0.35 ? 'high' : r < 0.65 ? 'short' : 'normal';
-          this.executeShot('ai', 'serve', (Math.random() - 0.5) * 1.4, 'GOOD', false, false);
+          this.pendingServeDepth = r < 0.32 ? 'high' : r < 0.72 ? 'short' : 'normal';
+          this.executeShot(serverActor, 'serve', (Math.random() - 0.5) * 1.15, 'GOOD', false, false);
           this.rallyState = 'rally';
+          if (serverActor === 'partner') {
+            this.showCallout('PARTNER SERVIS!', undefined, 'cyan');
+          }
         }
       }
     } else if (this.rallyState === 'rally') {
@@ -2187,7 +2572,7 @@ export class BadmintonEngine {
           const frac = Math.abs(prevZ) / (Math.abs(prevZ) + Math.abs(this.shuttlePos.z) + 1e-6);
           const crossY = this.shuttlePos.y;
           const crossX = this.shuttlePos.x;
-          if (Math.abs(crossX) < SINGLES_HALF_W + 0.55) {
+          if (Math.abs(crossX) < activeHalfW + 0.55) {
             if (crossY < NET_HEIGHT_CENTER - 0.08) {
               // Hit into net mesh!
               this.netClippedThisFlight = true;
@@ -2221,11 +2606,13 @@ export class BadmintonEngine {
           const sx = this.shuttlePos.x;
           const sz = this.shuttlePos.z;
           const onAiSide = sz < 0;
-          const wideOut = Math.abs(sx) > SINGLES_HALF_W + LINE_TOL;
-          const longOut = Math.abs(sz) > COURT_HALF_L + LINE_TOL;
+          const wideOut = Math.abs(sx) > activeHalfW + LINE_TOL;
+          const longLimit =
+            this.serveInFlight && isDoubles ? DOUBLES_SERVE_BACK_Z : COURT_HALF_L;
+          const longOut = Math.abs(sz) > longLimit + LINE_TOL;
 
           if (this.serveInFlight) {
-            // Strict BWF singles diagonal service box rules
+            // Strict BWF diagonal service box rules (singles & doubles)
             const onReceiverSide = this.serveSideServer === 'player' ? sz < 0 : sz > 0;
             const shortFault = Math.abs(sz) < SHORT_SERVICE_Z - LINE_TOL;
             const wrongDiagonal =
@@ -2247,7 +2634,7 @@ export class BadmintonEngine {
             }
             this.serveInFlight = false;
           } else {
-            // Standard singles rally lines: doubles side alley (|x| > 2.59) is OUT!
+            // Rally lines: doubles full width IN, singles side alleys OUT
             if (wideOut) {
               this.awardPoint(this.lastHitter === 'player' ? 'ai' : 'player', 'OUT SAMPING!');
             } else if (longOut) {
@@ -2269,99 +2656,178 @@ export class BadmintonEngine {
       }
     }
 
-    // Advance swing timers
-    if (this.playerState.swingTimer > 0) {
-      this.playerState.swingTimer = Math.max(0, this.playerState.swingTimer - dt);
+    // Advance swing & celebration timers for all actors
+    for (const actor of [this.playerState, this.partnerState, this.aiState, this.aiPartnerState]) {
+      if (actor.swingTimer > 0) actor.swingTimer = Math.max(0, actor.swingTimer - dt);
+      if (actor.celebrateTimer > 0) actor.celebrateTimer -= dt;
     }
-    if (this.aiState.swingTimer > 0) {
-      this.aiState.swingTimer = Math.max(0, this.aiState.swingTimer - dt);
-    }
-    if (this.playerState.celebrateTimer > 0) this.playerState.celebrateTimer -= dt;
-    if (this.aiState.celebrateTimer > 0) this.aiState.celebrateTimer -= dt;
   }
 
-  private stepAi(dt: number): void {
-    const ai = this.aiState;
-    const diffMult =
-      this.mode === 'practice'
+  private stepAiActor(actorKey: 'partner' | 'ai' | 'aiPartner', dt: number): void {
+    const actor = this.getActorState(actorKey);
+    const isPartner = actorKey === 'partner';
+    const isDoubles = this.matchFormat === 'doubles';
+    const teamSide: 'player' | 'ai' = isPartner ? 'player' : 'ai';
+    const dirZ = isPartner ? 1 : -1;
+    const teammate =
+      actorKey === 'partner'
+        ? this.playerState
+        : actorKey === 'ai'
+          ? this.aiPartnerState
+          : this.aiState;
+    const isChaser =
+      actorKey === 'partner'
+        ? this.partnerClaiming
+        : !isDoubles || this.aiClaimedBy === actorKey;
+
+    const diffMult = isPartner
+      ? 0.92
+      : this.mode === 'practice'
         ? 0.92
         : this.difficulty === 'easy'
-          ? 0.7
+          ? 0.72
           : this.difficulty === 'medium'
             ? 0.86
             : 0.98;
 
-    // Return to neutral base position when shuttle is flying away or serving
     let goalX = 0;
-    let goalZ = -3.7;
-    if (this.rallyState === 'rally' && this.lastHitter === 'player' && this.shuttlePos.z < 2.5) {
+    let goalZ = 3.7 * dirZ;
+    const incomingToTeam =
+      this.rallyState === 'rally' &&
+      this.lastHitter !== teamSide &&
+      (isPartner ? this.shuttlePos.z > -2.5 : this.shuttlePos.z < 2.5);
+
+    if (this.rallyState === 'serving') {
+      goalX = actor.x;
+      goalZ = actor.z;
+    } else if (isDoubles) {
+      if (incomingToTeam && isChaser) {
+        const timer =
+          actorKey === 'partner'
+            ? this.partnerReactionTimer
+            : actorKey === 'ai'
+              ? this.aiReactionTimer
+              : this.aiPartnerReactionTimer;
+        if (timer > 0) {
+          if (actorKey === 'partner') this.partnerReactionTimer -= dt;
+          else if (actorKey === 'ai') this.aiReactionTimer -= dt;
+          else this.aiPartnerReactionTimer -= dt;
+          goalX = actor.x;
+          goalZ = actor.z;
+        } else {
+          goalX =
+            actorKey === 'partner'
+              ? this.partnerTargetX
+              : actorKey === 'ai'
+                ? this.aiTargetX
+                : this.aiPartnerTargetX;
+          goalZ =
+            actorKey === 'partner'
+              ? this.partnerTargetZ
+              : actorKey === 'ai'
+                ? this.aiTargetZ
+                : this.aiPartnerTargetZ;
+        }
+      } else {
+        // Authentic doubles formation rotation:
+        // Front-back when attacking / teammate is deep or near net; side-by-side when defending
+        const defendingSmash =
+          incomingToTeam && (this.lastShotType === 'smash' || this.lastShotType === 'special');
+        if (defendingSmash) {
+          const laneSign = teammate.x >= 0 ? -1 : 1;
+          goalX = laneSign * 1.55;
+          goalZ = 3.65 * dirZ;
+        } else if (Math.abs(teammate.z) < 2.75) {
+          goalX = THREE.MathUtils.clamp(-teammate.x * 0.4, -1.35, 1.35);
+          goalZ = 4.65 * dirZ;
+        } else if (Math.abs(teammate.z) > 4.25) {
+          goalX = THREE.MathUtils.clamp(-teammate.x * 0.35, -1.15, 1.15);
+          goalZ = 2.25 * dirZ;
+        } else {
+          const laneSign = teammate.x >= 0 ? -1 : 1;
+          goalX = laneSign * 1.45;
+          goalZ = 3.65 * dirZ;
+        }
+      }
+    } else if (incomingToTeam) {
       if (this.aiReactionTimer > 0) {
         this.aiReactionTimer -= dt;
       } else {
         goalX = this.aiTargetX;
         goalZ = this.aiTargetZ;
       }
-    } else if (this.rallyState === 'serving') {
-      goalX = ai.x;
-      goalZ = ai.z;
     }
 
-    const dx = goalX - ai.x;
-    const dz = goalZ - ai.z;
+    const dx = goalX - actor.x;
+    const dz = goalZ - actor.z;
     const dist = Math.hypot(dx, dz);
-    const aiFatigue = getFatigueFactor(ai.stamina);
-    const maxSpd = ai.params.moveSpeed * diffMult * aiFatigue.speedMult;
+    const fatigue = getFatigueFactor(actor.stamina);
+    const maxSpd = actor.params.moveSpeed * diffMult * fatigue.speedMult;
 
     if (dist > 0.08) {
       const spd = Math.min(maxSpd, dist * 5.2);
-      ai.vx = THREE.MathUtils.damp(ai.vx, (dx / dist) * spd, 8.4, dt);
-      ai.vz = THREE.MathUtils.damp(ai.vz, (dz / dist) * spd, 8.4, dt);
+      actor.vx = THREE.MathUtils.damp(actor.vx, (dx / dist) * spd, 8.4, dt);
+      actor.vz = THREE.MathUtils.damp(actor.vz, (dz / dist) * spd, 8.4, dt);
     } else {
-      ai.vx = THREE.MathUtils.damp(ai.vx, 0, 8.4, dt);
-      ai.vz = THREE.MathUtils.damp(ai.vz, 0, 8.4, dt);
+      actor.vx = THREE.MathUtils.damp(actor.vx, 0, 8.4, dt);
+      actor.vz = THREE.MathUtils.damp(actor.vz, 0, 8.4, dt);
     }
 
-    ai.x = THREE.MathUtils.clamp(ai.x + ai.vx * dt, -3.5, 3.5);
-    ai.z = THREE.MathUtils.clamp(ai.z + ai.vz * dt, -COURT_HALF_L - 0.85, -0.58);
-
-    const aiMoveMag = Math.hypot(ai.vx, ai.vz);
-    if (this.rallyState === 'rally' && aiMoveMag > 1.85) {
-      const aiSprintFrac = Math.min(1, aiMoveMag / Math.max(1, ai.params.moveSpeed));
-      ai.stamina = Math.max(
-        5,
-        ai.stamina - aiSprintFrac * 4.2 * ai.params.staminaDrain * dt,
-      );
-    } else if (aiMoveMag < 1.25) {
-      ai.stamina = Math.min(100, ai.stamina + ai.params.staminaRegen * dt);
+    const maxBoundX = isDoubles ? 3.85 : 3.5;
+    actor.x = THREE.MathUtils.clamp(actor.x + actor.vx * dt, -maxBoundX, maxBoundX);
+    if (isPartner) {
+      actor.z = THREE.MathUtils.clamp(actor.z + actor.vz * dt, 0.58, COURT_HALF_L + 0.85);
+    } else {
+      actor.z = THREE.MathUtils.clamp(actor.z + actor.vz * dt, -COURT_HALF_L - 0.85, -0.58);
     }
 
-    if (ai.y > 0 || ai.vy > 0) {
-      ai.y += ai.vy * dt;
-      ai.vy -= 14.2 * dt;
-      if (ai.y <= 0) {
-        ai.y = 0;
-        if (ai.vy < -2.2) {
-          ai.landingSquash = Math.min(1.0, Math.abs(ai.vy) / 6.2);
-          this.spawnPuffs(ai.x, 0.1, ai.z, 4, 0.44);
+    const moveMag = Math.hypot(actor.vx, actor.vz);
+    if (this.rallyState === 'rally' && moveMag > 1.85) {
+      const sprintFrac = Math.min(1, moveMag / Math.max(1, actor.params.moveSpeed));
+      actor.stamina = Math.max(5, actor.stamina - sprintFrac * 4.2 * actor.params.staminaDrain * dt);
+    } else if (moveMag < 1.25) {
+      actor.stamina = Math.min(100, actor.stamina + actor.params.staminaRegen * dt);
+    }
+
+    if (actor.y > 0 || actor.vy > 0) {
+      actor.y += actor.vy * dt;
+      actor.vy -= 14.2 * dt;
+      if (actor.y <= 0) {
+        actor.y = 0;
+        if (actor.vy < -2.2) {
+          actor.landingSquash = Math.min(1.0, Math.abs(actor.vy) / 6.2);
+          this.spawnPuffs(actor.x, 0.1, actor.z, 4, 0.44);
         }
-        ai.vy = 0;
+        actor.vy = 0;
       }
     }
 
-    // Check if AI can strike incoming shuttle
+    const willMiss =
+      actorKey === 'partner'
+        ? this.partnerWillMiss
+        : actorKey === 'ai'
+          ? this.aiWillMiss
+          : this.aiPartnerWillMiss;
+    const onOwnHalf = isPartner ? this.shuttlePos.z > 0.1 : this.shuttlePos.z < -0.1;
     if (
       this.rallyState === 'rally' &&
-      this.lastHitter === 'player' &&
+      this.lastHitter !== teamSide &&
       this.hitCooldown <= 0 &&
-      this.shuttlePos.z < -0.1 &&
-      !this.aiWillMiss
+      onOwnHalf &&
+      !willMiss &&
+      isChaser
     ) {
-      const reachDist = Math.hypot(this.shuttlePos.x - ai.x, this.shuttlePos.z - ai.z);
-      const lowEnough = this.shuttlePos.y < ai.y + 2.75 && this.shuttlePos.y > 0.25;
+      const reachDist = Math.hypot(this.shuttlePos.x - actor.x, this.shuttlePos.z - actor.z);
+      const lowEnough = this.shuttlePos.y < actor.y + 2.75 && this.shuttlePos.y > 0.25;
       const descendingOrNear = this.shuttleVel.y < 1.8 || this.shuttlePos.y < 1.5;
-      if (reachDist < 1.65 && lowEnough && descendingOrNear) {
-        const isBk = this.isBackhandSide('ai');
-        let shot = this.aiPlannedShot;
+      if (reachDist < (isPartner ? 1.72 : 1.65) && lowEnough && descendingOrNear) {
+        const isBk = this.isBackhandSide(actorKey);
+        let shot =
+          actorKey === 'partner'
+            ? this.partnerPlannedShot
+            : actorKey === 'ai'
+              ? this.aiPlannedShot
+              : this.aiPartnerPlannedShot;
         if (shot !== 'special') {
           shot = this.resolveRealisticShot(
             shot,
@@ -2375,18 +2841,18 @@ export class BadmintonEngine {
         const jumpSmash =
           shot === 'smash' &&
           this.shuttlePos.y > 1.85 &&
-          ai.stamina >= 18 &&
-          this.difficulty !== 'easy';
+          actor.stamina >= 18 &&
+          (isPartner || this.difficulty !== 'easy');
         if (jumpSmash) {
-          ai.vy = ai.params.jumpVelocity * (0.76 + 0.24 * aiFatigue.powerMult);
+          actor.vy = actor.params.jumpVelocity * (0.76 + 0.24 * fatigue.powerMult);
         }
-        // Smart horizontal aim away from player
-        const aimSide = this.playerState.x >= 0 ? -1 : 1;
+        const primaryOpp = isPartner ? this.aiState : this.playerState;
+        const aimSide = primaryOpp.x >= 0 ? -1 : 1;
         const steer =
-          this.mode === 'practice'
+          this.mode === 'practice' && !isPartner
             ? (Math.random() - 0.5) * 1.1
-            : aimSide * (0.45 + Math.random() * 0.45);
-        this.executeShot('ai', shot, steer, 'GOOD', isBk, jumpSmash);
+            : aimSide * (0.42 + Math.random() * 0.48);
+        this.executeShot(actorKey, shot, steer, 'GOOD', isBk, jumpSmash);
       }
     }
   }
@@ -2395,8 +2861,12 @@ export class BadmintonEngine {
 
   private updateVisuals(dt: number): void {
     this.syncRigTransforms();
-    this.animateActor(this.playerRig, this.playerState, this.playerId, dt, true);
-    this.animateActor(this.aiRig, this.aiState, this.aiId, dt, false);
+    this.animateActor(this.playerRig, this.playerState, this.playerId, dt, true, true);
+    this.animateActor(this.aiRig, this.aiState, this.aiId, dt, false, false);
+    if (this.matchFormat === 'doubles') {
+      this.animateActor(this.partnerRig, this.partnerState, this.partnerId, dt, true, false);
+      this.animateActor(this.aiPartnerRig, this.aiPartnerState, this.aiPartnerId, dt, false, false);
+    }
 
     // Shuttle orientation pointing cork nose forward along velocity
     this.shuttleGroup.position.copy(this.shuttlePos);
@@ -2436,16 +2906,22 @@ export class BadmintonEngine {
       innerMat.opacity = 0;
     }
 
-    // Show subtle diagonal target service box while serving
+    // Show subtle diagonal target service box while serving (resizes for singles & doubles)
     const sFillMat = this.serveBoxFill.material as THREE.MeshBasicMaterial;
     const sBorderMat = this.serveBoxBorder.material as THREE.LineBasicMaterial;
     if (this.phase === 'playing' && this.rallyState === 'serving') {
+      const isDoubles = this.matchFormat === 'doubles';
+      const boxW = isDoubles ? DOUBLES_HALF_W : SINGLES_HALF_W;
+      const boxEndZ = isDoubles ? DOUBLES_SERVE_BACK_Z : COURT_HALF_L;
+      const boxL = boxEndZ - SHORT_SERVICE_Z;
       const boxSign = this.serveTargetSignX;
-      const boxCenterX = boxSign * (SINGLES_HALF_W * 0.5);
+      const boxCenterX = boxSign * (boxW * 0.5);
       const zCenter =
         this.server === 'player'
-          ? -(SHORT_SERVICE_Z + (COURT_HALF_L - SHORT_SERVICE_Z) * 0.5)
-          : SHORT_SERVICE_Z + (COURT_HALF_L - SHORT_SERVICE_Z) * 0.5;
+          ? -(SHORT_SERVICE_Z + boxL * 0.5)
+          : SHORT_SERVICE_Z + boxL * 0.5;
+      this.serveBoxFill.scale.set(boxW, boxL, 1);
+      this.serveBoxBorder.scale.set(boxW, 1, boxL);
       this.serveBoxFill.position.set(boxCenterX, 0.015, zCenter);
       this.serveBoxBorder.position.set(boxCenterX, 0.02, zCenter);
       const col = this.server === 'player' ? 0x34d399 : 0x38bdf8;
@@ -2609,13 +3085,19 @@ export class BadmintonEngine {
   private syncRigTransforms(): void {
     this.playerRig.root.position.set(this.playerState.x, 0, this.playerState.z);
     this.playerRig.bodyGroup.position.y = this.playerState.y;
-    const pShadowScale = Math.max(0.55, 1.0 - this.playerState.y * 0.2);
-    this.playerRig.contactShadow.scale.setScalar(pShadowScale);
+    this.playerRig.contactShadow.scale.setScalar(Math.max(0.55, 1.0 - this.playerState.y * 0.2));
+
+    this.partnerRig.root.position.set(this.partnerState.x, 0, this.partnerState.z);
+    this.partnerRig.bodyGroup.position.y = this.partnerState.y;
+    this.partnerRig.contactShadow.scale.setScalar(Math.max(0.55, 1.0 - this.partnerState.y * 0.2));
 
     this.aiRig.root.position.set(this.aiState.x, 0, this.aiState.z);
     this.aiRig.bodyGroup.position.y = this.aiState.y;
-    const aShadowScale = Math.max(0.55, 1.0 - this.aiState.y * 0.2);
-    this.aiRig.contactShadow.scale.setScalar(aShadowScale);
+    this.aiRig.contactShadow.scale.setScalar(Math.max(0.55, 1.0 - this.aiState.y * 0.2));
+
+    this.aiPartnerRig.root.position.set(this.aiPartnerState.x, 0, this.aiPartnerState.z);
+    this.aiPartnerRig.bodyGroup.position.y = this.aiPartnerState.y;
+    this.aiPartnerRig.contactShadow.scale.setScalar(Math.max(0.55, 1.0 - this.aiPartnerState.y * 0.2));
   }
 
   private animateActor(
@@ -2624,6 +3106,7 @@ export class BadmintonEngine {
     _charId: CharacterId,
     dt: number,
     isPlayer: boolean,
+    isHumanPlayer = isPlayer,
   ): void {
     const moveSpeed = Math.hypot(state.vx, state.vz);
     const localForward = isPlayer ? -state.vz : state.vz;
@@ -3038,9 +3521,9 @@ export class BadmintonEngine {
     const rGlowMat = rig.racketGlow.material as THREE.MeshBasicMaterial;
     rGlowMat.opacity = THREE.MathUtils.damp(rGlowMat.opacity, energyReady ? 0.46 : 0.0, 8, dt);
 
-    // Player sweet-spot ready ring when shuttle is in strike zone
+    // Player sweet-spot ready ring when shuttle is in strike zone (human player only)
     const readyMat = rig.readyRing.material as THREE.MeshBasicMaterial;
-    const showReady = isPlayer && this.phase === 'playing' && this.canPlayerHitShuttle() && this.rallyState === 'rally';
+    const showReady = isHumanPlayer && this.phase === 'playing' && this.canPlayerHitShuttle() && this.rallyState === 'rally';
     readyMat.opacity = THREE.MathUtils.damp(readyMat.opacity, showReady ? 0.78 : 0.0, 14, dt);
     if (showReady) {
       readyMat.color.setHex(this.isBackhandSide('player') ? 0x38bdf8 : 0x34d399);
@@ -3052,6 +3535,7 @@ export class BadmintonEngine {
     // Keep court-to-player framing consistent across desktop 16:9, tall phone landscape, and portrait
     const portraitBoost = aspect < 1.25 ? (1.25 - aspect) : 0;
     const ultrawideTighten = aspect > 1.85 ? Math.min(0.45, aspect - 1.85) : 0;
+    const doublesBoost = this.matchFormat === 'doubles' ? 1 : 0;
 
     let targetX = 0;
     let targetY = 5.4;
@@ -3064,39 +3548,39 @@ export class BadmintonEngine {
     if (this.phase === 'menu' || this.phase === 'select') {
       // Cinematic sweeping arena showcase
       const angle = Math.sin(this.elapsed * 0.22) * 0.48;
-      const dist = 10.5 + portraitBoost * 3.4 - ultrawideTighten * 1.1;
+      const dist = 10.5 + doublesBoost * 0.85 + portraitBoost * 3.4 - ultrawideTighten * 1.1;
       targetX = Math.sin(angle) * dist;
       targetZ = Math.cos(angle) * dist + 1.5;
-      targetY = 4.6 + Math.sin(this.elapsed * 0.35) * 0.4 + portraitBoost * 0.9;
+      targetY = 4.6 + doublesBoost * 0.4 + Math.sin(this.elapsed * 0.35) * 0.4 + portraitBoost * 0.9;
       lookX = 0;
       lookY = 1.25;
       lookZ = -0.8;
-      targetFov = 44 + portraitBoost * 16 - ultrawideTighten * 3;
+      targetFov = 44 + doublesBoost * 2.5 + portraitBoost * 16 - ultrawideTighten * 3;
     } else if (this.cameraPreset === 'broadcast') {
-      targetX = this.playerState.x * 0.28 + this.shuttlePos.x * 0.14;
-      targetY = 5.6 + Math.max(0, this.shuttlePos.y - 2.5) * 0.2 + portraitBoost * 1.35 - ultrawideTighten * 0.32;
-      targetZ = 12.75 + portraitBoost * 3.2 - ultrawideTighten * 1.15;
+      targetX = this.playerState.x * (doublesBoost ? 0.2 : 0.28) + this.shuttlePos.x * 0.14;
+      targetY = 5.6 + doublesBoost * 0.48 + Math.max(0, this.shuttlePos.y - 2.5) * 0.2 + portraitBoost * 1.35 - ultrawideTighten * 0.32;
+      targetZ = 12.75 + doublesBoost * 1.05 + portraitBoost * 3.2 - ultrawideTighten * 1.15;
       lookX = this.shuttlePos.x * 0.22;
       lookY = 1.0 + Math.max(0, this.shuttlePos.y - 2.0) * 0.18;
       lookZ = -1.4;
-      targetFov = 47 + portraitBoost * 19 - ultrawideTighten * 3.8;
+      targetFov = 47 + doublesBoost * 3.0 + portraitBoost * 19 - ultrawideTighten * 3.8;
     } else if (this.cameraPreset === 'behind') {
       targetX = this.playerState.x * 0.65;
-      targetY = 3.25 + this.playerState.y * 0.45 + portraitBoost * 0.8;
-      targetZ = this.playerState.z + 5.1 + portraitBoost * 1.9 - ultrawideTighten * 0.45;
+      targetY = 3.25 + doublesBoost * 0.35 + this.playerState.y * 0.45 + portraitBoost * 0.8;
+      targetZ = this.playerState.z + 5.1 + doublesBoost * 0.6 + portraitBoost * 1.9 - ultrawideTighten * 0.45;
       lookX = this.shuttlePos.x * 0.4;
       lookY = 1.3 + this.shuttlePos.y * 0.25;
       lookZ = -2.4;
-      targetFov = 54 + portraitBoost * 15 - ultrawideTighten * 3.5;
+      targetFov = 54 + doublesBoost * 3.0 + portraitBoost * 15 - ultrawideTighten * 3.5;
     } else {
       // Dynamic dramatic camera
-      targetX = this.playerState.x * 0.4 + this.shuttlePos.x * 0.26;
-      targetY = 4.65 + Math.min(1.6, this.shuttlePos.y * 0.28) + portraitBoost * 1.05 - ultrawideTighten * 0.25;
-      targetZ = 11.3 + this.playerState.z * 0.22 + portraitBoost * 2.6 - ultrawideTighten * 0.9;
+      targetX = this.playerState.x * (doublesBoost ? 0.28 : 0.4) + this.shuttlePos.x * 0.26;
+      targetY = 4.65 + doublesBoost * 0.42 + Math.min(1.6, this.shuttlePos.y * 0.28) + portraitBoost * 1.05 - ultrawideTighten * 0.25;
+      targetZ = 11.3 + doublesBoost * 0.95 + this.playerState.z * 0.22 + portraitBoost * 2.6 - ultrawideTighten * 0.9;
       lookX = this.shuttlePos.x * 0.35;
       lookY = 1.1 + this.shuttlePos.y * 0.22;
       lookZ = this.shuttlePos.z * 0.3 - 1.2;
-      targetFov = 48 + portraitBoost * 18 - ultrawideTighten * 3.5;
+      targetFov = 48 + doublesBoost * 2.5 + portraitBoost * 18 - ultrawideTighten * 3.5;
     }
 
     // FOV punch on jump smash & special
@@ -3136,13 +3620,17 @@ export class BadmintonEngine {
     this.onHudUpdate({
       phase: this.phase,
       mode: this.mode,
+      matchFormat: this.matchFormat,
+      movementMode: this.movementMode,
       difficulty: this.difficulty,
       targetPoints: this.targetPoints,
       cameraPreset: this.cameraPreset,
       muted: this.sound.muted,
       playerId: this.playerId,
+      partnerId: this.partnerId,
       playerHand: this.playerHand,
       aiId: this.aiId,
+      aiPartnerId: this.aiPartnerId,
       playerScore: this.playerScore,
       aiScore: this.aiScore,
       playerSets: this.playerSets,
@@ -3151,12 +3639,18 @@ export class BadmintonEngine {
       rallyState: this.rallyState,
       rallyCount: this.rallyCount,
       playerStamina: Math.round(this.playerState.stamina),
+      partnerStamina: Math.round(this.partnerState.stamina),
       aiStamina: Math.round(this.aiState.stamina),
       playerEnergy: Math.round(this.playerState.energy),
       aiEnergy: Math.round(this.aiState.energy),
       playerCanHit: this.canPlayerHitShuttle(),
       playerNextIsBackhand: this.isBackhandSide('player'),
-      playerInServe: this.rallyState === 'serving' && this.server === 'player',
+      playerInServe: this.isHumanServing(),
+      partnerServeActive:
+        this.rallyState === 'serving' &&
+        this.matchFormat === 'doubles' &&
+        this.server === 'player' &&
+        this.playerServeTurn === 'partner',
       lastShotSpeedKmh: this.lastShotSpeedKmh,
       lastShotLabel: this.lastShotLabel,
       gamePointLabel: this.getGamePointLabel(),

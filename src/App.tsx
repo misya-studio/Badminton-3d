@@ -39,7 +39,18 @@ export default function App() {
   }, []);
 
   const playerChar = hud ? getCharacter(hud.playerId) : null;
+  const partnerChar = hud ? getCharacter(hud.partnerId) : null;
   const rivalChar = hud ? getCharacter(hud.aiId) : null;
+  const rivalPartnerChar = hud ? getCharacter(hud.aiPartnerId) : null;
+  const isDoubles = hud?.matchFormat === 'doubles';
+  const playerTeamShort =
+    isDoubles && playerChar && partnerChar
+      ? `${playerChar.shortName}/${partnerChar.shortName}`
+      : playerChar?.shortName;
+  const rivalTeamShort =
+    isDoubles && rivalChar && rivalPartnerChar
+      ? `${rivalChar.shortName}/${rivalPartnerChar.shortName}`
+      : rivalChar?.shortName;
 
   return (
     <div className="relative w-screen h-dvh overflow-hidden bg-[#081018] text-[#f4f7f6]">
@@ -131,11 +142,19 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => engineRef.current?.startNewMatch('quick')}
+                onClick={() => engineRef.current?.startNewMatch('quick', 'doubles')}
+                className="px-5 py-3.5 rounded-lg bg-sky-700 hover:bg-sky-600 active:scale-[0.99] transition-colors font-display text-2xl font-bold tracking-wide text-white flex items-center gap-2 cursor-pointer"
+              >
+                <Users className="w-5 h-5 text-cyan-200" />
+                MAIN GANDA 2v2
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.startNewMatch('quick', 'singles')}
                 className="px-5 py-3.5 rounded-lg bg-[#0c1622]/90 hover:bg-[#142436] border border-white/20 transition-colors font-display text-2xl font-bold tracking-wide text-white flex items-center gap-2 cursor-pointer"
               >
                 <Play className="w-5 h-5 text-amber-400" />
-                MAIN CEPAT
+                TUNGGAL 1v1
               </button>
             </div>
 
@@ -164,15 +183,21 @@ export default function App() {
       {hud?.phase === 'select' && (
         <CharacterSelect
           playerId={hud.playerId}
+          partnerId={hud.partnerId}
           aiId={hud.aiId}
           playerHand={hud.playerHand}
           mode={hud.mode}
+          matchFormat={hud.matchFormat}
+          movementMode={hud.movementMode}
           difficulty={hud.difficulty}
           targetPoints={hud.targetPoints}
           onSelectPlayer={(id) => engineRef.current?.selectPlayer(id)}
+          onSelectPartner={(id) => engineRef.current?.selectPartner(id)}
           onSelectAi={(id) => engineRef.current?.selectAi(id)}
           onSetHand={(hand) => engineRef.current?.setPlayerHand(hand)}
           onSetMode={(m) => engineRef.current?.setMode(m)}
+          onSetFormat={(f) => engineRef.current?.setMatchFormat(f)}
+          onSetMovementMode={(mv) => engineRef.current?.setMovementMode(mv)}
           onSetDifficulty={(d) => engineRef.current?.setDifficulty(d)}
           onSetPoints={(p) => engineRef.current?.setTargetPoints(p)}
           onStart={() => engineRef.current?.startNewMatch()}
@@ -186,6 +211,7 @@ export default function App() {
           hud={hud}
           onPause={() => engineRef.current?.triggerPause()}
           onToggleMute={() => engineRef.current?.toggleMute()}
+          onToggleMovementMode={() => engineRef.current?.toggleMovementMode()}
           onChangeCamera={(preset) => engineRef.current?.setCameraPreset(preset)}
           onShot={(type) => engineRef.current?.triggerPlayerShot(type)}
           onTouchMove={(x, z) => engineRef.current?.setTouchMove(x, z)}
@@ -200,7 +226,7 @@ export default function App() {
               JEDA
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              {playerChar?.name} {hud.playerScore} – {hud.aiScore} {rivalChar?.name}
+              {playerTeamShort} {hud.playerScore} – {hud.aiScore} {rivalTeamShort}
             </p>
             <div className="flex flex-col gap-2.5 mt-6">
               <button
@@ -259,8 +285,8 @@ export default function App() {
                     : 'KEMENANGAN!'
                   : 'KALAH TIPIS'}
               </h2>
-              <div className="font-mono-nums text-3xl font-bold mt-2 text-amber-300">
-                {playerChar?.shortName} {hud.matchStats.playerScore} – {hud.matchStats.aiScore} {rivalChar?.shortName}
+              <div className="font-mono-nums text-2xl sm:text-3xl font-bold mt-2 text-amber-300">
+                {playerTeamShort} {hud.matchStats.playerScore} – {hud.matchStats.aiScore} {rivalTeamShort}
               </div>
             </div>
 
