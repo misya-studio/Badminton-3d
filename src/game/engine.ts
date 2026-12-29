@@ -6,6 +6,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { SoundEngine } from './audio';
 import {
+  CHARACTER_MAP,
   computePhysicsParams,
   createTournamentBracket,
   getCharacter,
@@ -133,7 +134,7 @@ function defaultProgress(): SavedProgress {
     totalMatches: 0,
     tournamentTitles: 0,
     muted: false,
-    selectedPlayerId: 'raka',
+    selectedPlayerId: 'taufik',
     preferredHand: 'R',
     preferredCamera: 'broadcast',
     preferredPoints: 11,
@@ -144,7 +145,12 @@ function loadProgress(): SavedProgress {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultProgress();
-    return { ...defaultProgress(), ...JSON.parse(raw) };
+    const merged = { ...defaultProgress(), ...JSON.parse(raw) } as SavedProgress;
+    if (!CHARACTER_MAP[merged.selectedPlayerId]) {
+      merged.selectedPlayerId = 'taufik';
+      merged.preferredHand = getCharacter('taufik').hand;
+    }
+    return merged;
   } catch {
     return defaultProgress();
   }
@@ -301,11 +307,11 @@ export class BadmintonEngine {
   private difficulty: Difficulty = 'medium';
   private targetPoints: 11 | 21 = 11;
   private cameraPreset: CameraPreset = 'broadcast';
-  private playerId: CharacterId = 'raka';
-  private partnerId: CharacterId = 'dara';
+  private playerId: CharacterId = 'taufik';
+  private partnerId: CharacterId = 'hendra';
   private playerHand: 'R' | 'L' = 'R';
-  private aiId: CharacterId = 'sora';
-  private aiPartnerId: CharacterId = 'viktor';
+  private aiId: CharacterId = 'lindan';
+  private aiPartnerId: CharacterId = 'leechongwei';
   private tournamentBracket: TournamentMatch[] = [];
   private tournamentRound = 0;
 
@@ -477,13 +483,35 @@ export class BadmintonEngine {
   }
 
   private pickDefaultRival(pid: CharacterId): CharacterId {
-    const order: CharacterId[] = ['sora', 'raka', 'viktor', 'dara', 'arjun', 'meiling'];
-    return order.find((id) => id !== pid) ?? 'sora';
+    const order: CharacterId[] = [
+      'lindan',
+      'leechongwei',
+      'momota',
+      'axelsen',
+      'taufik',
+      'ginting',
+      'kevin',
+      'marcus',
+      'ahsan',
+      'hendra',
+    ];
+    return order.find((id) => id !== pid) ?? 'lindan';
   }
 
   private pickDefaultPartner(exclude: CharacterId[]): CharacterId {
-    const order: CharacterId[] = ['dara', 'viktor', 'meiling', 'arjun', 'sora', 'raka'];
-    return order.find((id) => !exclude.includes(id)) ?? 'dara';
+    const order: CharacterId[] = [
+      'hendra',
+      'ahsan',
+      'kevin',
+      'marcus',
+      'leechongwei',
+      'leeyongdae',
+      'fuhaifeng',
+      'taufik',
+      'momota',
+      'lindan',
+    ];
+    return order.find((id) => !exclude.includes(id)) ?? 'hendra';
   }
 
   private ensureDistinctDoublesIds(): void {
@@ -970,7 +998,19 @@ export class BadmintonEngine {
     this.sound.unlock();
     this.sound.playUiClick();
     if (id === this.playerId) return;
+    if (this.matchFormat === 'doubles' && id === this.partnerId) return;
     this.aiId = id;
+    this.ensureDistinctDoublesIds();
+    this.initActors();
+    this.resetRallyPositions('player');
+    this.emitHud(true);
+  }
+
+  public selectAiPartner(id: CharacterId): void {
+    this.sound.unlock();
+    this.sound.playUiClick();
+    if (id === this.playerId || id === this.partnerId || id === this.aiId) return;
+    this.aiPartnerId = id;
     this.ensureDistinctDoublesIds();
     this.initActors();
     this.resetRallyPositions('player');
@@ -1645,7 +1685,7 @@ export class BadmintonEngine {
       this.playerState.stamina >= 18 &&
       ((finalType === 'smash' && this.shuttlePos.y > 1.55 && this.playerState.y < 0.15) ||
         (finalType === 'special' &&
-          (pChar.id === 'raka' || pChar.id === 'arjun' || pChar.id === 'viktor') &&
+          (pChar.specialTag === 'SMASH' || pChar.specialTag === 'POWER' || pChar.specialTag === 'BACKHAND') &&
           this.playerState.y < 0.15));
 
     if (shouldJump) {
@@ -1793,16 +1833,16 @@ export class BadmintonEngine {
       actor.energy = 0;
       actor.energyWasFull = false;
       if (isHuman) this.matchPlayerSpecials += 1;
-      // Sora special instantly refreshes stamina!
-      if (char.id === 'sora') {
+      // Speed/Drive specials refresh stamina!
+      if (char.specialTag === 'DRIVE') {
         actor.stamina = 100;
       }
-      // Arjun special drains opponent stamina!
-      if (char.id === 'arjun') {
-        opp.stamina = Math.max(10, opp.stamina - 32);
+      // Heavy Power specials drain opponent stamina!
+      if (char.specialTag === 'POWER') {
+        opp.stamina = Math.max(10, opp.stamina - 30);
         if (isDoubles) {
           const opp2 = side === 'player' ? this.aiPartnerState : this.partnerState;
-          opp2.stamina = Math.max(10, opp2.stamina - 22);
+          opp2.stamina = Math.max(10, opp2.stamina - 20);
         }
       }
     } else {
@@ -1934,38 +1974,47 @@ export class BadmintonEngine {
       this.serveInFlight = false;
       trailHex = new THREE.Color(char.specialColor).getHex();
       displayLabel = char.specialName.toUpperCase();
-      if (char.id === 'dara') {
+      if (char.specialTag === 'NET') {
         targetZ = 0.62 * toDir;
         targetX = opp.x >= 0 ? -1.75 : 1.75;
         flightTime = 0.86;
         speedMultiplier = 1.04;
-      } else if (char.id === 'meiling') {
-        targetZ = 1.25 * toDir;
+      } else if (char.specialTag === 'DROP') {
+        targetZ = 1.2 * toDir;
         targetX = opp.x >= 0 ? -2.1 : 2.1;
         flightTime = 0.82;
         speedMultiplier = 1.16;
-      } else if (char.id === 'sora') {
-        targetZ = 4.9 * toDir;
+      } else if (char.specialTag === 'DRIVE') {
+        targetZ = 4.75 * toDir;
         targetX = opp.x >= 0 ? -2.05 : 2.05;
-        flightTime = 0.55;
-        speedMultiplier = 1.42;
-      } else if (char.id === 'viktor') {
+        flightTime = 0.53;
+        speedMultiplier = 1.44;
+      } else if (char.specialTag === 'BACKHAND') {
         targetZ = 3.55 * toDir;
         targetX = opp.x >= 0 ? -2.3 : 2.3;
-        flightTime = 0.49;
+        flightTime = 0.48;
         speedMultiplier = 1.56;
+      } else if (char.specialTag === 'POWER') {
+        targetZ = 4.65 * toDir;
+        targetX = opp.x >= 0 ? -1.9 : 1.9;
+        flightTime = 0.49;
+        speedMultiplier = 1.6;
       } else {
-        // Raka & Arjun meteor/ironwall smash
-        targetZ = (char.id === 'raka' ? 2.95 : 4.85) * toDir;
+        // SMASH signature legends (Lin Dan, Axelsen, Ahsan, Fu Haifeng)
+        targetZ = 2.95 * toDir;
         targetX = opp.x >= 0 ? -1.85 : 1.85;
-        flightTime = char.id === 'raka' ? 0.44 : 0.5;
-        speedMultiplier = 1.66;
+        flightTime = 0.44;
+        speedMultiplier = 1.68;
       }
     }
 
     // Ensure launch point clears the net nicely for defensive/serve shots
     const startPos = _v1.copy(this.shuttlePos);
-    if (type === 'smash' || (type === 'special' && (char.id === 'raka' || char.id === 'arjun' || char.id === 'viktor'))) {
+    if (
+      type === 'smash' ||
+      (type === 'special' &&
+        (char.specialTag === 'SMASH' || char.specialTag === 'POWER' || char.specialTag === 'BACKHAND'))
+    ) {
       startPos.y = Math.max(startPos.y, isJump ? 2.55 : 2.15);
       this.shuttlePos.y = startPos.y;
     } else if (type === 'net' || type === 'drop') {
@@ -2452,23 +2501,61 @@ export class BadmintonEngine {
     this.hitCooldown = Math.max(0, this.hitCooldown - dt);
     this.crowdExcite = Math.max(0.06, this.crowdExcite - dt * 0.5);
 
-    // 1. Update Player movement (manual, or smart auto-chase in singles when toggled!)
+    // 1. Update Player movement (manual, or smart auto-chase in singles & doubles when toggled!)
+    const isDoubles = this.matchFormat === 'doubles';
+    const activeHalfW = isDoubles ? DOUBLES_HALF_W : SINGLES_HALF_W;
     const rawMove = this.getMoveInput();
-    const isSinglesAuto =
-      this.matchFormat === 'singles' &&
+    const isAutoChase =
       this.movementMode === 'auto' &&
       Math.hypot(rawMove.x, rawMove.z) < 0.08;
     const pFatigue = getFatigueFactor(this.playerState.stamina);
     const pSpeed = this.playerState.params.moveSpeed * pFatigue.speedMult;
     let targetVx = rawMove.x * pSpeed;
     let targetVz = rawMove.z * pSpeed;
+    let playerChasingBall = false;
 
-    if (isSinglesAuto) {
+    if (isAutoChase) {
       let goalX = this.playerState.x;
       let goalZ = this.playerState.z;
       if (this.rallyState === 'rally') {
-        if (this.lastHitter === 'ai' && this.shuttlePos.z > -2.6) {
-          // Smart auto-chase toward predicted shuttle landing with slight reach offset
+        const incomingToPlayerTeam = this.lastHitter === 'ai' && this.shuttlePos.z > -2.6;
+        if (isDoubles) {
+          if (incomingToPlayerTeam && !this.partnerClaiming) {
+            // Player takes the shuttle in doubles: chase predicted landing
+            playerChasingBall = true;
+            goalX = THREE.MathUtils.clamp(
+              this.shuttleLanding.x,
+              -DOUBLES_HALF_W - 0.15,
+              DOUBLES_HALF_W + 0.15,
+            );
+            goalZ = THREE.MathUtils.clamp(
+              this.shuttleLanding.z,
+              0.78,
+              COURT_HALF_L + 0.18,
+            );
+          } else {
+            // Partner is taking the ball or team is in transition: hold smart doubles formation
+            const defendingSmash =
+              incomingToPlayerTeam && (this.lastShotType === 'smash' || this.lastShotType === 'special');
+            if (defendingSmash) {
+              const laneSign = this.partnerState.x >= 0 ? -1 : 1;
+              goalX = laneSign * 1.55;
+              goalZ = 3.65;
+            } else if (this.partnerState.z < 2.75) {
+              goalX = THREE.MathUtils.clamp(-this.partnerState.x * 0.4, -1.35, 1.35);
+              goalZ = 4.65;
+            } else if (this.partnerState.z > 4.25) {
+              goalX = THREE.MathUtils.clamp(-this.partnerState.x * 0.35, -1.15, 1.15);
+              goalZ = 2.25;
+            } else {
+              const laneSign = this.partnerState.x >= 0 ? -1 : 1;
+              goalX = laneSign * 1.45;
+              goalZ = 3.65;
+            }
+          }
+        } else if (incomingToPlayerTeam) {
+          // Singles smart auto-chase toward predicted shuttle landing
+          playerChasingBall = true;
           goalX = THREE.MathUtils.clamp(
             this.shuttleLanding.x,
             -SINGLES_HALF_W - 0.15,
@@ -2511,9 +2598,6 @@ export class BadmintonEngine {
       this.playerState.z += this.playerState.lungeDz * (dt / dur);
     }
 
-    const isDoubles = this.matchFormat === 'doubles';
-    const activeHalfW = isDoubles ? DOUBLES_HALF_W : SINGLES_HALF_W;
-
     // Auto-trigger dramatic chasing wide-stride leap when human sprints/chases a distant shuttle
     if (
       this.rallyState === 'rally' &&
@@ -2530,7 +2614,7 @@ export class BadmintonEngine {
       const movingToward =
         speedNow > 1.85 &&
         (this.playerState.vx * dlx + this.playerState.vz * dlz) / (speedNow * Math.max(0.1, distLanding)) > 0.45;
-      if (distLanding >= 2.0 && distLanding <= 4.5 && (movingToward || isSinglesAuto)) {
+      if (distLanding >= 2.0 && distLanding <= 4.5 && (movingToward || playerChasingBall)) {
         this.triggerWideLeapLunge('player', dlx, dlz, distLanding, false);
       }
     }
@@ -3821,9 +3905,12 @@ export class BadmintonEngine {
       rallyCount: this.rallyCount,
       playerStamina: Math.round(this.playerState.stamina),
       partnerStamina: Math.round(this.partnerState.stamina),
+      partnerEnergy: Math.round(this.partnerState.energy),
       aiStamina: Math.round(this.aiState.stamina),
+      aiPartnerStamina: Math.round(this.aiPartnerState.stamina),
       playerEnergy: Math.round(this.playerState.energy),
       aiEnergy: Math.round(this.aiState.energy),
+      aiPartnerEnergy: Math.round(this.aiPartnerState.energy),
       playerCanHit: this.canPlayerHitShuttle(),
       playerNextIsBackhand: this.isBackhandSide('player'),
       playerInServe: this.isHumanServing(),

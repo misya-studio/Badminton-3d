@@ -128,7 +128,7 @@ export default function App() {
               <span className="text-emerald-400">LEPASKAN</span> SMASH.
             </h1>
             <p className="text-sm sm:text-base text-slate-200/90 leading-relaxed mt-4 max-w-md">
-              Pilih dari 6 pemain dengan statistik Power, Speed, Backhand, Net Control, Stamina, dan Jump unik. Kumpulkan energi untuk jurus spesial di tengah reli cepat.
+              Pilih dari 15 legenda &amp; bintang badminton dunia dengan statistik Power, Speed, Backhand, Net Control, Stamina, dan Jump sesuai gaya main aslinya.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 mt-7">
@@ -185,6 +185,7 @@ export default function App() {
           playerId={hud.playerId}
           partnerId={hud.partnerId}
           aiId={hud.aiId}
+          aiPartnerId={hud.aiPartnerId}
           playerHand={hud.playerHand}
           mode={hud.mode}
           matchFormat={hud.matchFormat}
@@ -194,6 +195,7 @@ export default function App() {
           onSelectPlayer={(id) => engineRef.current?.selectPlayer(id)}
           onSelectPartner={(id) => engineRef.current?.selectPartner(id)}
           onSelectAi={(id) => engineRef.current?.selectAi(id)}
+          onSelectAiPartner={(id) => engineRef.current?.selectAiPartner(id)}
           onSetHand={(hand) => engineRef.current?.setPlayerHand(hand)}
           onSetMode={(m) => engineRef.current?.setMode(m)}
           onSetFormat={(f) => engineRef.current?.setMatchFormat(f)}

@@ -6,6 +6,7 @@ interface RadarChartProps {
   compareStats?: CharacterStats;
   compareColor?: string;
   size?: number;
+  compact?: boolean;
 }
 
 const AXES: { key: keyof CharacterStats; label: string }[] = [
@@ -23,6 +24,7 @@ export function RadarChart({
   compareStats,
   compareColor = '#94a3b8',
   size = 196,
+  compact = false,
 }: RadarChartProps) {
   const cx = size / 2;
   const cy = size / 2;
@@ -68,7 +70,7 @@ export function RadarChart({
 
       {AXES.map((axis, i) => {
         const end = pointAt(i, 100);
-        const labelPos = pointAt(i, 126);
+        const labelPos = pointAt(i, compact ? 128 : 126);
         return (
           <g key={axis.key}>
             <line
@@ -81,28 +83,30 @@ export function RadarChart({
             />
             <text
               x={labelPos.x}
-              y={labelPos.y - 3}
+              y={compact ? labelPos.y : labelPos.y - 3}
               textAnchor="middle"
               dominantBaseline="middle"
-              fill="rgba(244,247,246,0.72)"
-              fontSize="10"
+              fill="rgba(244,247,246,0.75)"
+              fontSize={compact ? '8.5' : '10'}
               fontWeight="600"
               className="font-mono-nums"
             >
               {axis.label}
             </text>
-            <text
-              x={labelPos.x}
-              y={labelPos.y + 9}
-              textAnchor="middle"
-              dominantBaseline="middle"
-              fill="#ffffff"
-              fontSize="11"
-              fontWeight="700"
-              className="font-mono-nums"
-            >
-              {stats[axis.key]}
-            </text>
+            {!compact && (
+              <text
+                x={labelPos.x}
+                y={labelPos.y + 9}
+                textAnchor="middle"
+                dominantBaseline="middle"
+                fill="#ffffff"
+                fontSize="11"
+                fontWeight="700"
+                className="font-mono-nums"
+              >
+                {stats[axis.key]}
+              </text>
+            )}
           </g>
         );
       })}

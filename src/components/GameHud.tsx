@@ -137,22 +137,26 @@ export function GameHud({
           {touchMode ? <Smartphone className="w-3.5 h-3.5" /> : <Gamepad2 className="w-3.5 h-3.5" />}
           <span className="hidden lg:inline">{touchMode ? 'Kontrol HP' : 'Keyboard'}</span>
         </button>
-        {!isDoubles && (
-          <button
-            type="button"
-            onClick={onToggleMovementMode}
-            aria-label={hud.movementMode === 'auto' ? 'Ganti gerak ke manual' : 'Aktifkan auto kejar bola'}
-            title={hud.movementMode === 'auto' ? 'Gerak Auto Kejar Aktif (fokus pukulan)' : 'Gerak Manual'}
-            className={`h-9 px-2.5 rounded-md border flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              hud.movementMode === 'auto'
-                ? 'bg-cyan-700/90 border-cyan-300/70 text-white'
-                : 'bg-[#081018]/85 border-white/15 hover:border-white/35 text-slate-200 hover:text-white'
-            }`}
-          >
-            <Footprints className="w-3.5 h-3.5" />
-            <span>{hud.movementMode === 'auto' ? 'Auto' : 'Manual'}</span>
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={onToggleMovementMode}
+          aria-label={hud.movementMode === 'auto' ? 'Ganti gerak ke manual' : 'Aktifkan auto kejar bola'}
+          title={
+            hud.movementMode === 'auto'
+              ? isDoubles
+                ? 'Gerak Auto Kejar & Rotasi Aktif'
+                : 'Gerak Auto Kejar Aktif (fokus pukulan)'
+              : 'Gerak Manual'
+          }
+          className={`h-9 px-2.5 rounded-md border flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            hud.movementMode === 'auto'
+              ? 'bg-cyan-700/90 border-cyan-300/70 text-white'
+              : 'bg-[#081018]/85 border-white/15 hover:border-white/35 text-slate-200 hover:text-white'
+          }`}
+        >
+          <Footprints className="w-3.5 h-3.5" />
+          <span>{hud.movementMode === 'auto' ? 'Auto' : 'Manual'}</span>
+        </button>
         <button
           type="button"
           onClick={handleToggleFullscreen}
@@ -427,13 +431,27 @@ export function GameHud({
           />
         </div>
         {isDoubles && (
-          <div className="flex items-center justify-between text-[9px] sm:text-[10px] mt-1.5 pt-1 border-t border-white/10">
-            <span className="text-teal-300 font-medium truncate">
-              Partner · {partner.shortName}
-            </span>
-            <span className="font-mono-nums font-bold text-slate-200">
-              {hud.partnerStamina}%
-            </span>
+          <div className="mt-1.5 pt-1.5 border-t border-white/10">
+            <div className="flex items-center justify-between text-[9px] sm:text-[10px] mb-0.5">
+              <span className="text-teal-300 font-semibold truncate">
+                {partner.shortName} · <span className="font-normal text-slate-400">Partner</span>
+              </span>
+              <span className="font-mono-nums font-bold text-slate-200">
+                {hud.partnerStamina}%
+              </span>
+            </div>
+            <div className="h-1 w-full bg-white/10 rounded-full overflow-hidden mb-1">
+              <div
+                className="h-full bg-teal-400 transition-all duration-150"
+                style={{ width: `${hud.partnerStamina}%` }}
+              />
+            </div>
+            <div className="h-1 w-full bg-white/10 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-amber-400/90 transition-all duration-150"
+                style={{ width: `${hud.partnerEnergy}%` }}
+              />
+            </div>
           </div>
         )}
       </div>
@@ -508,6 +526,30 @@ export function GameHud({
             style={{ width: `${hud.aiEnergy}%` }}
           />
         </div>
+        {isDoubles && (
+          <div className="mt-1.5 pt-1.5 border-t border-white/10">
+            <div className="flex items-center justify-between text-[9px] sm:text-[10px] mb-0.5">
+              <span className="font-mono-nums font-bold text-slate-200">
+                {hud.aiPartnerStamina}%
+              </span>
+              <span className="text-rose-300 font-semibold truncate">
+                <span className="font-normal text-slate-400">Lawan 2</span> · {rivalPartner.shortName}
+              </span>
+            </div>
+            <div className="h-1 w-full bg-white/10 rounded-full overflow-hidden mb-1">
+              <div
+                className="h-full bg-sky-400 transition-all duration-150 ml-auto"
+                style={{ width: `${hud.aiPartnerStamina}%` }}
+              />
+            </div>
+            <div className="h-1 w-full bg-white/10 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-rose-400/90 transition-all duration-150 ml-auto"
+                style={{ width: `${hud.aiPartnerEnergy}%` }}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Desktop Keyboard Legend */}

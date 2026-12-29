@@ -1,10 +1,19 @@
 export type CharacterId =
-  | 'raka'
-  | 'sora'
-  | 'dara'
-  | 'viktor'
-  | 'meiling'
-  | 'arjun';
+  | 'lindan'
+  | 'leechongwei'
+  | 'taufik'
+  | 'momota'
+  | 'ahsan'
+  | 'hendra'
+  | 'kevin'
+  | 'marcus'
+  | 'axelsen'
+  | 'ginting'
+  | 'jonatan'
+  | 'fuhaifeng'
+  | 'leeyongdae'
+  | 'marin'
+  | 'taitzuying';
 
 export type HairStyle =
   | 'spiky'
@@ -135,9 +144,12 @@ export interface HudSnapshot {
   rallyCount: number;
   playerStamina: number;
   partnerStamina: number;
+  partnerEnergy: number;
   aiStamina: number;
+  aiPartnerStamina: number;
   playerEnergy: number;
   aiEnergy: number;
+  aiPartnerEnergy: number;
   playerCanHit: boolean;
   playerNextIsBackhand: boolean;
   playerInServe: boolean;
