@@ -55,6 +55,7 @@ export type ShotType =
   | 'clear'
   | 'drop'
   | 'net'
+  | 'lift'
   | 'drive'
   | 'special'
   | 'serve';

@@ -2,6 +2,7 @@ import { ArrowLeft, ChevronRight, Swords, Trophy } from 'lucide-react';
 import {
   CHARACTERS,
   getCharacter,
+  getDerivedCharacterMetrics,
   getOverallRating,
 } from '../game/characters';
 import {
@@ -56,6 +57,7 @@ export function CharacterSelect({
 }: CharacterSelectProps) {
   const player = getCharacter(playerId);
   const rival = getCharacter(aiId);
+  const metrics = getDerivedCharacterMetrics(player);
 
   return (
     <div className="fixed inset-0 z-20 flex flex-col bg-[#081018]/86 text-[#f4f7f6] overflow-y-auto">
@@ -365,6 +367,34 @@ export function CharacterSelect({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+
+            {/* Derived Impact from Character Graph */}
+            <div className="grid grid-cols-3 gap-2 py-3 border-t border-white/10 text-center">
+              <div className="rounded-md bg-[#081018]/80 border border-white/10 py-2 px-1.5">
+                <div className="font-mono-nums text-sm font-bold text-emerald-400">
+                  +{metrics.regenPerSec}/dtk
+                </div>
+                <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
+                  Pulih Fisik
+                </div>
+              </div>
+              <div className="rounded-md bg-[#081018]/80 border border-white/10 py-2 px-1.5">
+                <div className="font-mono-nums text-sm font-bold text-amber-300">
+                  +{metrics.energyPerHit}%
+                </div>
+                <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
+                  Energi / Hit
+                </div>
+              </div>
+              <div className="rounded-md bg-[#081018]/80 border border-white/10 py-2 px-1.5">
+                <div className="font-mono-nums text-sm font-bold text-sky-300">
+                  {metrics.moveSpeed} m/s
+                </div>
+                <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
+                  Kecepatan
+                </div>
               </div>
             </div>
 

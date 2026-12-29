@@ -152,6 +152,8 @@ export default function App() {
               <span aria-hidden="true">·</span>
               <span>U: Net</span>
               <span aria-hidden="true">·</span>
+              <span>O: Lift</span>
+              <span aria-hidden="true">·</span>
               <span>E: Special</span>
             </div>
           </main>

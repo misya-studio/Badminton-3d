@@ -13,7 +13,7 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
-import { getCharacter } from '../game/characters';
+import { getCharacter, getFatigueFactor } from '../game/characters';
 import { CameraPreset, HudSnapshot, ShotType } from '../game/types';
 import {
   enterFullscreenAndLandscape,
@@ -67,7 +67,11 @@ export function GameHud({
   const { isFullscreen, isPortrait, isCompactLandscape } = useViewportFlags();
   const player = getCharacter(hud.playerId);
   const rival = getCharacter(hud.aiId);
+  const playerFatigue = getFatigueFactor(hud.playerStamina);
+  const rivalFatigue = getFatigueFactor(hud.aiStamina);
   const energyReady = hud.playerEnergy >= 99.5;
+  const speedLossPct = Math.round((1 - playerFatigue.speedMult) * 100);
+  const powerLossPct = Math.round((1 - playerFatigue.powerMult) * 100);
 
   const cycleCamera = () => {
     const order: CameraPreset[] = ['broadcast', 'behind', 'dynamic'];
@@ -310,33 +314,75 @@ export function GameHud({
         </div>
       )}
 
-      {/* Stamina & Energy Meters: lifted under top bar in Touch Mode so joystick/buttons never overlap */}
+      {/* Player Physical (Fisik / Kelelahan) & Special Energy Meters */}
       <div
-        className={`absolute bg-[#081018]/88 border border-white/15 rounded-lg ${
+        className={`absolute bg-[#081018]/90 border rounded-lg transition-colors ${
+          playerFatigue.level === 'exhausted'
+            ? 'border-rose-500/65'
+            : playerFatigue.level === 'tired'
+              ? 'border-amber-400/50'
+              : 'border-white/15'
+        } ${
           isCompactLandscape
-            ? 'w-32 p-1.5 top-[3.1rem] left-[max(0.75rem,env(safe-area-inset-left))]'
+            ? 'w-36 p-1.5 top-[3.1rem] left-[max(0.75rem,env(safe-area-inset-left))]'
             : touchMode
               ? isPortrait
-                ? 'w-36 p-2 top-[calc(max(0.6rem,env(safe-area-inset-top))+6.1rem)] left-3'
-                : 'w-36 sm:w-44 p-2 top-14 left-3 sm:left-4'
-              : 'w-36 sm:w-44 p-2 bottom-4 left-4'
+                ? 'w-40 p-2 top-[calc(max(0.6rem,env(safe-area-inset-top))+6.1rem)] left-3'
+                : 'w-44 p-2 top-14 left-3 sm:left-4'
+              : 'w-48 p-2.5 bottom-4 left-4'
         }`}
       >
         <div className="flex items-center justify-between text-[10px] sm:text-[11px] mb-1">
-          <span className="font-semibold text-white">{player.shortName}</span>
-          <span className="font-mono-nums text-slate-300">
+          <span className="font-semibold text-white">
+            {player.shortName} · <span className="text-slate-300 font-normal">Fisik</span>
+          </span>
+          <span
+            className={`font-mono-nums font-bold ${
+              playerFatigue.level === 'exhausted'
+                ? 'text-rose-400'
+                : playerFatigue.level === 'tired'
+                  ? 'text-amber-300'
+                  : 'text-emerald-300'
+            }`}
+          >
             {hud.playerStamina}%
           </span>
         </div>
-        <div className="h-1.5 w-full bg-white/10 rounded-full overflow-hidden mb-1.5">
+        <div className="h-1.5 w-full bg-white/10 rounded-full overflow-hidden">
           <div
-            className="h-full bg-emerald-400 transition-all duration-150"
+            className={`h-full transition-all duration-150 ${
+              playerFatigue.level === 'exhausted'
+                ? 'bg-rose-500 animate-pulse'
+                : playerFatigue.level === 'tired'
+                  ? 'bg-amber-400'
+                  : 'bg-emerald-400'
+            }`}
             style={{ width: `${hud.playerStamina}%` }}
           />
         </div>
+        <div className="flex items-center justify-between text-[9px] sm:text-[10px] mt-0.5 mb-1.5">
+          <span
+            className={`font-semibold ${
+              playerFatigue.level === 'exhausted'
+                ? 'text-rose-400'
+                : playerFatigue.level === 'tired'
+                  ? 'text-amber-300'
+                  : 'text-emerald-300/90'
+            }`}
+          >
+            {playerFatigue.label}
+          </span>
+          {speedLossPct > 0 ? (
+            <span className="font-mono-nums text-rose-300/90">
+              -{speedLossPct}% Grk · -{powerLossPct}% Pwr
+            </span>
+          ) : (
+            <span className="text-slate-400">Tahan {player.stats.stamina}</span>
+          )}
+        </div>
         <div className="flex items-center justify-between text-[10px] mb-1">
-          <span className={energyReady ? 'font-bold text-amber-300' : 'text-slate-400'}>
-            {energyReady ? (touchMode ? 'SPECIAL SIAP!' : 'SPECIAL [E]') : 'Special'}
+          <span className={energyReady ? 'font-bold text-amber-300' : 'text-slate-300'}>
+            {energyReady ? (touchMode ? 'SPECIAL SIAP!' : 'SPECIAL [E]') : 'Energi Special'}
           </span>
           <span className="font-mono-nums text-slate-200">
             {hud.playerEnergy}%
@@ -353,29 +399,69 @@ export function GameHud({
         </div>
       </div>
 
-      {/* Rival Stamina & Energy */}
+      {/* Rival Physical (Fisik) & Energy Meters (also visible on mobile so you can wear them down!) */}
       <div
-        className={`hidden sm:block absolute bg-[#081018]/88 border border-white/15 rounded-lg ${
+        className={`absolute bg-[#081018]/90 border rounded-lg transition-colors ${
+          rivalFatigue.level === 'exhausted'
+            ? 'border-rose-500/65'
+            : rivalFatigue.level === 'tired'
+              ? 'border-amber-400/50'
+              : 'border-white/15'
+        } ${
           isCompactLandscape
-            ? 'w-32 p-1.5 top-[3.8rem] right-[max(0.75rem,env(safe-area-inset-right))]'
+            ? 'w-36 p-1.5 top-[3.1rem] right-[max(0.75rem,env(safe-area-inset-right))]'
             : touchMode
-              ? 'w-40 sm:w-44 p-2 top-[4.6rem] right-4'
-              : 'w-40 sm:w-44 p-2 bottom-4 right-4'
+              ? isPortrait
+                ? 'w-40 p-2 top-[calc(max(0.6rem,env(safe-area-inset-top))+6.1rem)] right-3'
+                : 'w-44 p-2 top-14 right-3 sm:right-4'
+              : 'w-48 p-2.5 bottom-4 right-4'
         }`}
       >
         <div className="flex items-center justify-between text-[10px] sm:text-[11px] mb-1">
-          <span className="font-mono-nums text-slate-300">{hud.aiStamina}%</span>
-          <span className="font-semibold text-white">{rival.shortName}</span>
+          <span
+            className={`font-mono-nums font-bold ${
+              rivalFatigue.level === 'exhausted'
+                ? 'text-rose-400'
+                : rivalFatigue.level === 'tired'
+                  ? 'text-amber-300'
+                  : 'text-sky-300'
+            }`}
+          >
+            {hud.aiStamina}%
+          </span>
+          <span className="font-semibold text-white">
+            <span className="text-slate-300 font-normal">Fisik</span> · {rival.shortName}
+          </span>
         </div>
-        <div className="h-1.5 w-full bg-white/10 rounded-full overflow-hidden mb-1.5">
+        <div className="h-1.5 w-full bg-white/10 rounded-full overflow-hidden">
           <div
-            className="h-full bg-sky-400 transition-all duration-150 ml-auto"
+            className={`h-full transition-all duration-150 ml-auto ${
+              rivalFatigue.level === 'exhausted'
+                ? 'bg-rose-500 animate-pulse'
+                : rivalFatigue.level === 'tired'
+                  ? 'bg-amber-400'
+                  : 'bg-sky-400'
+            }`}
             style={{ width: `${hud.aiStamina}%` }}
           />
         </div>
+        <div className="flex items-center justify-between text-[9px] sm:text-[10px] mt-0.5 mb-1.5">
+          <span className="text-slate-400">Tahan {rival.stats.stamina}</span>
+          <span
+            className={`font-semibold ${
+              rivalFatigue.level === 'exhausted'
+                ? 'text-rose-400'
+                : rivalFatigue.level === 'tired'
+                  ? 'text-amber-300'
+                  : 'text-sky-300/90'
+            }`}
+          >
+            {rivalFatigue.label}
+          </span>
+        </div>
         <div className="flex items-center justify-between text-[10px] mb-1">
           <span className="font-mono-nums text-slate-200">{hud.aiEnergy}%</span>
-          <span className="text-slate-400">Special Lawan</span>
+          <span className="text-slate-300">Energi Lawan</span>
         </div>
         <div className="h-1.5 w-full bg-white/10 rounded-full overflow-hidden">
           <div
@@ -466,6 +552,13 @@ export function GameHud({
                 className="px-3 sm:px-3.5 py-2 rounded-md bg-slate-700/90 hover:bg-slate-600 active:scale-95 transition-all text-white text-xs font-bold whitespace-nowrap cursor-pointer"
               >
                 Net <span className="font-mono-nums opacity-80 ml-0.5">[U]</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onShot('lift')}
+                className="px-3 sm:px-3.5 py-2 rounded-md bg-indigo-700/90 hover:bg-indigo-600 active:scale-95 transition-all text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+              >
+                Lift <span className="font-mono-nums opacity-80 ml-0.5">[O]</span>
               </button>
               <button
                 type="button"

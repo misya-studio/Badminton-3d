@@ -213,19 +213,68 @@ export function getOverallRating(char: CharacterDef): number {
   );
 }
 
+export interface FatigueFactor {
+  level: 'fresh' | 'tired' | 'exhausted';
+  label: string;
+  speedMult: number;
+  powerMult: number;
+  accuracyMult: number;
+}
+
+export function getFatigueFactor(stamina: number): FatigueFactor {
+  const s = Math.max(0, Math.min(100, stamina));
+  if (s >= 60) {
+    return {
+      level: 'fresh',
+      label: 'Prima',
+      speedMult: 1,
+      powerMult: 1,
+      accuracyMult: 1,
+    };
+  }
+  if (s >= 30) {
+    const t = (s - 30) / 30;
+    return {
+      level: 'tired',
+      label: 'Lelah',
+      speedMult: 0.85 + t * 0.15,
+      powerMult: 0.84 + t * 0.16,
+      accuracyMult: 0.8 + t * 0.2,
+    };
+  }
+  const t = s / 30;
+  return {
+    level: 'exhausted',
+    label: 'Kelelahan',
+    speedMult: 0.68 + t * 0.17,
+    powerMult: 0.68 + t * 0.16,
+    accuracyMult: 0.58 + t * 0.22,
+  };
+}
+
 export function computePhysicsParams(char: CharacterDef): CharacterPhysicsParams {
   const s = char.stats;
   return {
-    moveSpeed: 5.3 + (s.speed / 100) * 2.55,
-    jumpVelocity: 5.5 + (s.jump / 100) * 2.35,
+    moveSpeed: 3.45 + (s.speed / 100) * 1.4,
+    jumpVelocity: 4.85 + (s.jump / 100) * 1.55,
     smashSpeed: 21.5 + (s.power / 100) * 8.2,
     clearSpeed: 13.0 + (s.power / 100) * 2.6,
     dropTightness: 0.72 + (s.control / 100) * 0.28,
     backhandFactor: 0.72 + (s.backhand / 100) * 0.28,
     controlScatter: (1 - s.control / 100) * 0.65,
-    staminaDrain: 1.18 - (s.stamina / 100) * 0.48,
-    staminaRegen: 10.5 + (s.stamina / 100) * 9.5,
-    energyGain: 14.5 + (s.power + s.control) / 36,
+    staminaDrain: 1.38 - (s.stamina / 100) * 0.68,
+    staminaRegen: 5.8 + (s.stamina / 100) * 7.2,
+    energyGain: 11.5 + s.power * 0.08 + s.control * 0.06,
+  };
+}
+
+export function getDerivedCharacterMetrics(char: CharacterDef) {
+  const p = computePhysicsParams(char);
+  return {
+    moveSpeed: p.moveSpeed.toFixed(1),
+    regenPerSec: p.staminaRegen.toFixed(1),
+    fatigueResistPct: Math.round((1 - p.staminaDrain / 1.38) * 100 + 48),
+    energyPerHit: Math.round(p.energyGain),
   };
 }
 

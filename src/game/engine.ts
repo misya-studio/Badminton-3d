@@ -9,6 +9,7 @@ import {
   computePhysicsParams,
   createTournamentBracket,
   getCharacter,
+  getFatigueFactor,
 } from './characters';
 import {
   PlayerRig,
@@ -42,7 +43,7 @@ import {
 
 const STORAGE_KEY = 'shuttlestrike3d_progress_v1';
 const GRAVITY = 9.81;
-const AIR_DRAG = 0.088; // Feather aerodynamic drag coefficient
+const AIR_DRAG = 0.092; // Calibrated feather shuttlecock aerodynamic drag (fast launch, smooth deceleration, accurate landings)
 const SUBSTEPS = 4;
 const LINE_TOL = 0.025; // Hairline cork radius (~2.5cm) for true BWF line calls
 const TRAIL_POINTS = 24;
@@ -196,7 +197,7 @@ function solveShotVelocity(
   flightTime: number,
   outVel: THREE.Vector3,
 ): void {
-  const T = Math.max(0.24, flightTime);
+  const T = Math.max(0.38, flightTime);
   let vx = (targetX - start.x) / T;
   let vy = (targetY - start.y + 0.5 * GRAVITY * T * T) / T;
   let vz = (targetZ - start.z) / T;
@@ -204,10 +205,10 @@ function solveShotVelocity(
   const simPos = new THREE.Vector3();
   const simVel = new THREE.Vector3();
   const step = 0.016;
-  const steps = Math.max(8, Math.round(T / step));
+  const steps = Math.max(10, Math.round(T / step));
   const actualDt = T / steps;
 
-  for (let iter = 0; iter < 6; iter++) {
+  for (let iter = 0; iter < 10; iter++) {
     simPos.copy(start);
     simVel.set(vx, vy, vz);
     for (let s = 0; s < steps; s++) {
@@ -216,9 +217,9 @@ function solveShotVelocity(
     const errX = targetX - simPos.x;
     const errY = targetY - simPos.y;
     const errZ = targetZ - simPos.z;
-    vx += (errX / T) * 1.15;
-    vy += (errY / T) * 1.15;
-    vz += (errZ / T) * 1.15;
+    vx += (errX / T) * 1.05;
+    vy += (errY / T) * 1.05;
+    vz += (errZ / T) * 1.05;
   }
 
   outVel.set(vx, vy, vz);
@@ -295,6 +296,7 @@ export class BadmintonEngine {
   private rallyCount = 0;
   private lastHitter: 'player' | 'ai' = 'player';
   private lastShotType: ShotType = 'serve';
+  private pendingDefenseCallout: string | null = null;
   private lastShotSpeedKmh = 0;
   private lastShotLabel = '';
   private serveWaitTimer = 0;
@@ -1003,6 +1005,8 @@ export class BadmintonEngine {
       this.attemptPlayerShot('drop');
     } else if (code === 'KeyU') {
       this.attemptPlayerShot('net');
+    } else if (code === 'KeyO') {
+      this.attemptPlayerShot('lift');
     } else if (code === 'KeyI') {
       this.attemptPlayerShot('drive');
     } else if (code === 'KeyE' || code === 'ShiftLeft' || code === 'ShiftRight') {
@@ -1057,7 +1061,7 @@ export class BadmintonEngine {
     this.rallyCount = 0;
     this.netClippedThisFlight = false;
     this.hitCooldown = 0;
-    this.serveWaitTimer = server === 'ai' ? 0.95 : 0;
+    this.serveWaitTimer = server === 'ai' ? 1.25 : 0;
 
     // True BWF diagonal singles alignment:
     // Even score => both players stand in their own RIGHT court (player +X, AI -X)
@@ -1085,6 +1089,16 @@ export class BadmintonEngine {
     this.aiState.vz = 0;
     this.aiState.swingTimer = 0;
     this.aiState.lungeTimer = 0;
+
+    // Between-point breather: recover partial stamina based on each character's Stamina stat
+    this.playerState.stamina = Math.min(
+      100,
+      this.playerState.stamina + 9 + this.playerState.params.staminaRegen * 0.9,
+    );
+    this.aiState.stamina = Math.min(
+      100,
+      this.aiState.stamina + 9 + this.aiState.params.staminaRegen * 0.9,
+    );
 
     this.positionShuttleForServe();
     this.shuttleVel.set(0, 0, 0);
@@ -1123,7 +1137,7 @@ export class BadmintonEngine {
   private awardPoint(winner: 'player' | 'ai', reason: string): void {
     if (this.rallyState === 'dead' || this.phase !== 'playing') return;
     this.rallyState = 'dead';
-    this.pointEndTimer = 1.35;
+    this.pointEndTimer = 1.65;
     this.crowdExcite = 1.0;
 
     if (this.rallyCount > this.matchLongestRally) {
@@ -1325,28 +1339,42 @@ export class BadmintonEngine {
     const vertReach = this.playerState.y + 3.1;
 
     if (horizDist > 2.35 || this.shuttlePos.z < -0.15 || this.shuttlePos.y > vertReach) {
-      this.playerState.swingTimer = 0.22;
-      this.playerState.swingDuration = 0.22;
+      this.playerState.swingTimer = 0.28;
+      this.playerState.swingDuration = 0.28;
       this.playerState.swingType = requested;
       this.playerState.swingBackhand = isBackhand;
       return;
     }
 
     let finalType = requested;
+    this.pendingDefenseCallout = null;
     if (requested === 'special') {
       if (this.playerState.energy < 99.5) {
         this.showCallout('ENERGI BELUM PENUH', `${Math.round(this.playerState.energy)}%`, 'amber');
         return;
       }
       finalType = 'special';
+    } else {
+      const resolved = this.resolveRealisticShot(
+        requested,
+        this.shuttlePos.y,
+        Math.abs(this.shuttlePos.z),
+        this.lastShotType,
+      );
+      finalType = resolved.type;
+      this.pendingDefenseCallout = resolved.callout;
     }
 
-    // Small heroic lunge step toward shuttle when reaching out
+    // Smooth athletic lunge step toward shuttle when reaching out (drains stamina!)
     if (horizDist > 0.65) {
-      const lungeFrac = Math.min(0.68, (horizDist - 0.35) / horizDist);
+      const lungeFrac = Math.min(0.62, (horizDist - 0.35) / horizDist);
       this.playerState.lungeDx = (this.shuttlePos.x - this.playerState.x) * lungeFrac;
       this.playerState.lungeDz = (this.shuttlePos.z - this.playerState.z) * lungeFrac;
-      this.playerState.lungeTimer = 0.2;
+      this.playerState.lungeTimer = 0.24;
+      this.playerState.stamina = Math.max(
+        5,
+        this.playerState.stamina - 4.2 * this.playerState.params.staminaDrain,
+      );
     }
 
     // Timing quality evaluation
@@ -1358,16 +1386,22 @@ export class BadmintonEngine {
       quality = 'EARLY';
     }
 
-    // Jump Smash automatically leaps when shuttle is high and player smashes / uses power special
+    // Jump Smash scales with stamina and requires at least 18% physical stamina
+    const playerFatigue = getFatigueFactor(this.playerState.stamina);
     const shouldJump =
-      (finalType === 'smash' && this.shuttlePos.y > 1.55 && this.playerState.y < 0.15) ||
-      (finalType === 'special' &&
-        (pChar.id === 'raka' || pChar.id === 'arjun' || pChar.id === 'viktor') &&
-        this.playerState.y < 0.15);
+      this.playerState.stamina >= 18 &&
+      ((finalType === 'smash' && this.shuttlePos.y > 1.55 && this.playerState.y < 0.15) ||
+        (finalType === 'special' &&
+          (pChar.id === 'raka' || pChar.id === 'arjun' || pChar.id === 'viktor') &&
+          this.playerState.y < 0.15));
 
-    if (shouldJump && this.playerState.stamina > 12) {
-      this.playerState.vy = this.playerState.params.jumpVelocity;
-      this.playerState.stamina = Math.max(0, this.playerState.stamina - 10 * this.playerState.params.staminaDrain);
+    if (shouldJump) {
+      this.playerState.vy =
+        this.playerState.params.jumpVelocity * (0.76 + 0.24 * playerFatigue.powerMult);
+      this.playerState.stamina = Math.max(
+        5,
+        this.playerState.stamina - 9.5 * this.playerState.params.staminaDrain,
+      );
       // Slight contact lift for airborne impact drama
       this.shuttlePos.y = Math.max(this.shuttlePos.y, 2.25);
     }
@@ -1376,6 +1410,78 @@ export class BadmintonEngine {
 
     const steer = this.getAimSteerX();
     this.executeShot('player', finalType, steer, quality, isBackhand, shouldJump);
+  }
+
+  /**
+   * Enforces realistic badminton shot-response constraints based on incoming shot type,
+   * shuttle height, and distance from the net (e.g., you cannot smash a smash back!).
+   */
+  private resolveRealisticShot(
+    requested: ShotType,
+    shuttleY: number,
+    shuttleAbsZ: number,
+    incomingType: ShotType,
+  ): { type: ShotType; callout: string | null } {
+    const incomingSmash = incomingType === 'smash' || incomingType === 'special';
+    const incomingNet = incomingType === 'net';
+
+    // 1. Defending an incoming SMASH / power special: max counter is Drive, Block Net, Lift, or Clear
+    if (incomingSmash) {
+      if (requested === 'smash') {
+        if (shuttleAbsZ <= 2.35) {
+          return { type: 'net', callout: 'BLOCK NET!' };
+        }
+        if (shuttleY >= 1.16) {
+          return { type: 'drive', callout: 'COUNTER DRIVE!' };
+        }
+        return { type: 'lift', callout: 'DEFENSE LIFT!' };
+      }
+      if (requested === 'drop') {
+        return shuttleAbsZ <= 2.6 || shuttleY < 1.38
+          ? { type: 'net', callout: 'BLOCK NET!' }
+          : { type: 'lift', callout: 'DEFENSE LIFT!' };
+      }
+      if (requested === 'clear' && shuttleY < 1.48) {
+        return { type: 'lift', callout: 'DEFENSE LIFT!' };
+      }
+      return { type: requested, callout: null };
+    }
+
+    // 2. Defending a tight front-court NET shot or low underhand shuttle
+    if (incomingNet || shuttleAbsZ < 2.35) {
+      if (requested === 'smash' && shuttleY < 1.62) {
+        return shuttleY < 1.28
+          ? { type: 'net', callout: 'BALAS NET!' }
+          : { type: 'drive', callout: 'NET PUSH!' };
+      }
+      if (requested === 'clear' && shuttleY < 1.48) {
+        return { type: 'lift', callout: 'LIFT!' };
+      }
+      if (requested === 'drop' && shuttleY < 1.28) {
+        return { type: 'net', callout: 'NET SHOT!' };
+      }
+    }
+
+    // 3. Cannot overhead-smash or overhead-drop a waist/knee-low shuttle anywhere on court
+    if (requested === 'smash' && shuttleY < 1.52) {
+      if (shuttleY >= 1.14) {
+        return { type: 'drive', callout: 'DRIVE DATAR!' };
+      }
+      return { type: 'lift', callout: 'LIFT!' };
+    }
+    if (requested === 'drop' && shuttleY < 1.22) {
+      return { type: 'net', callout: null };
+    }
+    if (requested === 'clear' && shuttleY < 1.22) {
+      return { type: 'lift', callout: null };
+    }
+
+    // 4. Flat incoming drive: keep fast waist-level response realistic
+    if (incomingType === 'drive' && requested === 'smash' && shuttleY < 1.68) {
+      return { type: 'drive', callout: 'COUNTER DRIVE!' };
+    }
+
+    return { type: requested, callout: null };
   }
 
   private executeShot(
@@ -1395,29 +1501,32 @@ export class BadmintonEngine {
     // Update swing animation
     actor.swingType = type;
     actor.swingBackhand = isBackhand;
-    actor.swingDuration = type === 'smash' || type === 'special' ? 0.3 : 0.24;
+    actor.swingDuration = type === 'smash' || type === 'special' ? 0.36 : 0.3;
     actor.swingTimer = actor.swingDuration;
 
     // Reset net clip flag
     this.netClippedThisFlight = false;
-    this.hitCooldown = 0.22;
+    this.hitCooldown = 0.28;
     this.lastHitter = side;
     this.lastShotType = type;
     this.rallyCount += 1;
 
-    // Compute stamina & energy
+    // Compute stamina & energy scaled by character chart stats and physical fatigue
     const staminaCost =
       type === 'smash'
         ? isJump
-          ? 9
-          : 6
+          ? 8.5
+          : 6.2
         : type === 'special'
-          ? 5
-          : type === 'clear'
-            ? 3.5
-            : 2.2;
-    actor.stamina = Math.max(8, actor.stamina - staminaCost * params.staminaDrain);
-    const staminaEff = 0.8 + 0.2 * (actor.stamina / 100);
+          ? 6
+          : type === 'drive'
+            ? 3.8
+            : type === 'clear' || type === 'lift'
+              ? 3.2
+              : 2.0;
+    actor.stamina = Math.max(5, actor.stamina - staminaCost * params.staminaDrain);
+    const fatigue = getFatigueFactor(actor.stamina);
+    const staminaEff = fatigue.powerMult;
     const backhandEff = isBackhand ? params.backhandFactor : 1.0;
     const qualityEff = quality === 'PERFECT' ? 1.1 : quality === 'EARLY' ? 0.9 : 1.0;
 
@@ -1448,9 +1557,14 @@ export class BadmintonEngine {
       }
     }
 
-    // Choose target landing coordinate on opponent side
+    // Choose target landing coordinate on opponent side (fatigue slightly widens scatter!)
     const maxSafeX = SINGLES_HALF_W - 0.34;
-    const scatter = (Math.random() - 0.5) * params.controlScatter * (isBackhand ? 1.25 : 0.9);
+    const fatigueScatterBoost = 1 + (1 - fatigue.accuracyMult) * 1.45;
+    const scatter =
+      (Math.random() - 0.5) *
+      params.controlScatter *
+      (isBackhand ? 1.25 : 0.9) *
+      fatigueScatterBoost;
     let targetX = THREE.MathUtils.clamp(steerX * 2.05 + scatter, -maxSafeX, maxSafeX);
     let targetZ = 3.8 * toDir;
     let flightTime = 1.0;
@@ -1473,15 +1587,15 @@ export class BadmintonEngine {
       );
       if (this.pendingServeDepth === 'short') {
         targetZ = (SHORT_SERVICE_Z + 0.34 + Math.random() * 0.38) * toDir;
-        flightTime = 0.78;
+        flightTime = 1.06;
         displayLabel = 'SERVIS PENDEK';
       } else if (this.pendingServeDepth === 'high') {
         targetZ = (5.25 + Math.random() * 0.85) * toDir;
-        flightTime = 1.24;
+        flightTime = 1.72;
         displayLabel = 'SERVIS TINGGI';
       } else {
         targetZ = (3.15 + Math.random() * 1.25) * toDir;
-        flightTime = 0.96;
+        flightTime = 1.28;
         displayLabel = 'SERVIS SILANG';
       }
       trailHex = 0xdbeafe;
@@ -1489,7 +1603,7 @@ export class BadmintonEngine {
       this.serveInFlight = false;
       targetZ = (5.45 + Math.random() * 0.65) * toDir;
       targetX = THREE.MathUtils.clamp(steerX * 1.9 + scatter * 0.8, -maxSafeX, maxSafeX);
-      flightTime = 1.28 / (0.88 + 0.12 * staminaEff);
+      flightTime = 1.82 / (0.88 + 0.12 * staminaEff);
       displayLabel = isBackhand ? 'BACKHAND CLEAR' : 'CLEAR';
       trailHex = 0xbae6fd;
     } else if (type === 'drop') {
@@ -1501,7 +1615,7 @@ export class BadmintonEngine {
         -maxSafeX,
         maxSafeX,
       );
-      flightTime = 0.82 - (tight - 0.72) * 0.18;
+      flightTime = 1.16 - (tight - 0.72) * 0.22;
       displayLabel = isBackhand ? 'BACKHAND DROP' : 'DROP SHOT';
       trailHex = 0x2dd4bf;
     } else if (type === 'net') {
@@ -1513,9 +1627,21 @@ export class BadmintonEngine {
         -2.05,
         2.05,
       );
-      flightTime = 0.66;
+      flightTime = 0.92;
       displayLabel = 'NET SHOT';
       trailHex = 0x5eead4;
+    } else if (type === 'lift') {
+      // High underhand front-court lob deep to opponent baseline
+      this.serveInFlight = false;
+      targetZ = (5.65 + Math.random() * 0.55) * toDir;
+      targetX = THREE.MathUtils.clamp(
+        steerX * 1.95 + (Math.abs(steerX) < 0.2 ? -opp.x * 0.45 : 0) + scatter * 0.85,
+        -maxSafeX,
+        maxSafeX,
+      );
+      flightTime = 1.92 / (0.86 + 0.14 * staminaEff);
+      displayLabel = isBackhand ? 'BACKHAND LIFT' : 'LIFT LOB';
+      trailHex = 0x818cf8;
     } else if (type === 'drive') {
       this.serveInFlight = false;
       // Flat, fast horizontal drive skimming straight over the net toward deep mid/back court
@@ -1523,10 +1649,10 @@ export class BadmintonEngine {
       const straightX = actor.x * 0.65;
       const aimX = Math.abs(steerX) < 0.2 ? straightX : steerX * 2.15;
       targetX = THREE.MathUtils.clamp(aimX + scatter * 0.45, -maxSafeX, maxSafeX);
-      flightTime = 0.45 / (qualityEff * backhandEff * 0.96);
+      flightTime = 0.64 / (qualityEff * backhandEff * staminaEff * 0.96);
       displayLabel = isBackhand ? 'BACKHAND DRIVE' : 'DRIVE';
       trailHex = 0x38bdf8;
-      speedMultiplier = 1.3;
+      speedMultiplier = 1.24 * (0.86 + 0.14 * staminaEff);
     } else if (type === 'smash') {
       this.serveInFlight = false;
       if (side === 'player') this.matchPlayerSmashes += 1;
@@ -1534,12 +1660,12 @@ export class BadmintonEngine {
       const autoAim = Math.abs(steerX) < 0.2 ? (opp.x >= 0 ? -1.55 : 1.55) : steerX * 2.2;
       targetX = THREE.MathUtils.clamp(autoAim + scatter * 0.55, -maxSafeX, maxSafeX);
       targetZ = (isJump ? 3.25 + Math.random() * 1.1 : 4.05 + Math.random() * 1.2) * toDir;
-      const baseTime = isJump ? 0.36 : 0.43;
+      const baseTime = isJump ? 0.5 : 0.59;
       const powerBoost = 0.8 + 0.28 * (char.stats.power / 100);
       flightTime = baseTime / (powerBoost * qualityEff * backhandEff * staminaEff);
       displayLabel = isJump ? 'JUMP SMASH' : isBackhand ? 'BACKHAND SMASH' : 'SMASH';
       trailHex = isJump ? 0xff521b : 0xf59e0b;
-      speedMultiplier = isJump ? 1.52 : 1.38;
+      speedMultiplier = isJump ? 1.48 : 1.34;
     } else if (type === 'special') {
       this.serveInFlight = false;
       trailHex = new THREE.Color(char.specialColor).getHex();
@@ -1547,29 +1673,29 @@ export class BadmintonEngine {
       if (char.id === 'dara') {
         targetZ = 0.62 * toDir;
         targetX = opp.x >= 0 ? -1.75 : 1.75;
-        flightTime = 0.62;
-        speedMultiplier = 1.05;
+        flightTime = 0.86;
+        speedMultiplier = 1.04;
       } else if (char.id === 'meiling') {
         targetZ = 1.25 * toDir;
         targetX = opp.x >= 0 ? -2.1 : 2.1;
-        flightTime = 0.58;
-        speedMultiplier = 1.18;
+        flightTime = 0.82;
+        speedMultiplier = 1.16;
       } else if (char.id === 'sora') {
         targetZ = 4.9 * toDir;
         targetX = opp.x >= 0 ? -2.05 : 2.05;
-        flightTime = 0.38;
-        speedMultiplier = 1.48;
+        flightTime = 0.55;
+        speedMultiplier = 1.42;
       } else if (char.id === 'viktor') {
         targetZ = 3.55 * toDir;
         targetX = opp.x >= 0 ? -2.3 : 2.3;
-        flightTime = 0.33;
-        speedMultiplier = 1.62;
+        flightTime = 0.49;
+        speedMultiplier = 1.56;
       } else {
         // Raka & Arjun meteor/ironwall smash
         targetZ = (char.id === 'raka' ? 2.95 : 4.85) * toDir;
         targetX = opp.x >= 0 ? -1.85 : 1.85;
-        flightTime = char.id === 'raka' ? 0.29 : 0.34;
-        speedMultiplier = 1.74;
+        flightTime = char.id === 'raka' ? 0.44 : 0.5;
+        speedMultiplier = 1.66;
       }
     }
 
@@ -1580,6 +1706,9 @@ export class BadmintonEngine {
       this.shuttlePos.y = startPos.y;
     } else if (type === 'net' || type === 'drop') {
       startPos.y = Math.max(startPos.y, 1.35);
+      this.shuttlePos.y = startPos.y;
+    } else if (type === 'lift') {
+      startPos.y = Math.max(startPos.y, 1.05);
       this.shuttlePos.y = startPos.y;
     } else if (type === 'drive') {
       startPos.y = Math.max(startPos.y, 1.48);
@@ -1597,7 +1726,9 @@ export class BadmintonEngine {
           ? NET_HEIGHT_CENTER + 0.14
           : type === 'drive'
             ? NET_HEIGHT_CENTER + 0.19
-            : NET_HEIGHT_CENTER + 0.32;
+            : type === 'lift'
+              ? NET_HEIGHT_CENTER + 0.68
+              : NET_HEIGHT_CENTER + 0.32;
       if (yAtNet < minNetClear) {
         const extraVy = (minNetClear - yAtNet) / tToNet;
         this.shuttleVel.y += extraVy * (type === 'drive' ? 1.04 : 1.15);
@@ -1610,8 +1741,8 @@ export class BadmintonEngine {
       Math.min(
         428,
         Math.max(
-          58,
-          rawSpeed * 11.4 * speedMultiplier * (type === 'special' ? 1.12 : 1.0),
+          52,
+          rawSpeed * 12.2 * speedMultiplier * (type === 'special' ? 1.1 : 1.0),
         ),
       ),
     );
@@ -1642,6 +1773,9 @@ export class BadmintonEngine {
     if (isJump) {
       this.spawnPuffs(actor.x, 0.12, actor.z, 4, 0.55);
     }
+    if (actor.stamina < 30) {
+      this.spawnPuffs(actor.x, 1.5, actor.z, 2, 0.22);
+    }
 
     if (isSmashLike || type === 'special' || quality === 'PERFECT') {
       this.spawnSparks(
@@ -1653,7 +1787,21 @@ export class BadmintonEngine {
       this.triggerShockwave(this.shuttlePos, trailHex);
     }
 
-    if (type === 'special') {
+    const tiredTag = fatigue.level === 'exhausted' ? ' · LELAH' : '';
+    const defenseNote = side === 'player' ? this.pendingDefenseCallout : null;
+    if (side === 'player') this.pendingDefenseCallout = null;
+
+    if (defenseNote) {
+      this.showCallout(
+        defenseNote,
+        type === 'drive'
+          ? `${radarKmh} km/h${tiredTag}`
+          : type === 'lift'
+            ? `Bola Tinggi Belakang${tiredTag}`
+            : `Tahan Tipis di Net${tiredTag}`,
+        'cyan',
+      );
+    } else if (type === 'special') {
       this.hitstopTimer = 0.062;
       this.shakeTimer = 0.28;
       this.shakeStrength = 0.26;
@@ -1667,7 +1815,7 @@ export class BadmintonEngine {
       if (side === 'player') {
         this.showCallout(
           isJump ? 'JUMP SMASH!' : 'SMASH!',
-          `${radarKmh} km/h${isBackhand ? ' · BACKHAND' : ''}`,
+          `${radarKmh} km/h${isBackhand ? ' · BACKHAND' : ''}${tiredTag}`,
           'amber',
         );
       }
@@ -1678,10 +1826,16 @@ export class BadmintonEngine {
       if (side === 'player') {
         this.showCallout(
           isBackhand ? 'BACKHAND DRIVE!' : 'DRIVE!',
-          `${radarKmh} km/h`,
+          `${radarKmh} km/h${tiredTag}`,
           'cyan',
         );
       }
+    } else if (type === 'lift' && side === 'player') {
+      this.showCallout(
+        isBackhand ? 'BACKHAND LIFT!' : 'LIFT!',
+        `Bola Tinggi Belakang${tiredTag}`,
+        'cyan',
+      );
     } else if (side === 'player' && quality === 'PERFECT') {
       this.showCallout(
         isBackhand ? 'BACKHAND PERFECT!' : 'PERFECT!',
@@ -1707,13 +1861,13 @@ export class BadmintonEngine {
     const statSpeed = aiChar.stats.speed / 100;
     const baseDelay =
       this.mode === 'practice'
-        ? 0.08
+        ? 0.15
         : diff === 'easy'
-          ? 0.28
+          ? 0.36
           : diff === 'medium'
-            ? 0.16
-            : 0.08;
-    this.aiReactionTimer = Math.max(0.05, baseDelay - statSpeed * 0.06);
+            ? 0.24
+            : 0.15;
+    this.aiReactionTimer = Math.max(0.08, baseDelay - statSpeed * 0.06);
 
     // Slight realistic chance AI fails to chase down an ultra-fast special or corner smash
     const smashPressure =
@@ -1748,23 +1902,37 @@ export class BadmintonEngine {
       this.aiTargetX *= 0.55;
     }
 
-    // Decide shot choice
+    // Decide realistic tactical shot choice based on incoming shot & court zone
+    const incomingSmash = this.lastShotType === 'smash' || this.lastShotType === 'special';
     if (this.mode === 'practice') {
-      this.aiPlannedShot = Math.random() < 0.65 ? 'clear' : 'drop';
-    } else if (this.aiState.energy >= 99.5 && diff !== 'easy' && Math.random() < 0.55) {
+      this.aiPlannedShot = incomingSmash
+        ? Math.random() < 0.7 ? 'lift' : 'drive'
+        : Math.random() < 0.65 ? 'clear' : 'drop';
+    } else if (incomingSmash) {
+      // Realistic smash defense: never smash back!
+      const rs = Math.random();
+      this.aiPlannedShot =
+        rs < 0.42 ? 'lift' : rs < 0.68 ? 'net' : rs < 0.9 ? 'drive' : 'clear';
+    } else if (this.aiState.energy >= 99.5 && diff !== 'easy' && Math.random() < 0.52) {
       this.aiPlannedShot = 'special';
-    } else if (this.shuttleLanding.z > -2.3) {
-      this.aiPlannedShot = Math.random() < 0.48 ? 'net' : 'clear';
+    } else if (this.lastShotType === 'net' || this.shuttleLanding.z > -2.3) {
+      const rf = Math.random();
+      this.aiPlannedShot = rf < 0.42 ? 'net' : rf < 0.84 ? 'lift' : 'drive';
+    } else if (this.lastShotType === 'drive') {
+      const rd = Math.random();
+      this.aiPlannedShot = rd < 0.46 ? 'drive' : rd < 0.72 ? 'lift' : rd < 0.88 ? 'net' : 'drop';
     } else if (this.shuttleLanding.z < -4.8) {
       this.aiPlannedShot = Math.random() < 0.58 ? 'clear' : 'drop';
     } else {
       const r = Math.random();
       this.aiPlannedShot =
-        r < (diff === 'hard' ? 0.45 : diff === 'medium' ? 0.32 : 0.15)
+        r < (diff === 'hard' ? 0.44 : diff === 'medium' ? 0.3 : 0.14)
           ? 'smash'
-          : r < 0.65
+          : r < 0.64
             ? 'drop'
-            : 'clear';
+            : r < 0.82
+              ? 'drive'
+              : 'clear';
     }
   }
 
@@ -1932,20 +2100,20 @@ export class BadmintonEngine {
     this.hitCooldown = Math.max(0, this.hitCooldown - dt);
     this.crowdExcite = Math.max(0.06, this.crowdExcite - dt * 0.5);
 
-    // 1. Update Player movement
+    // 1. Update Player movement (affected by real physical fatigue!)
     const move = this.getMoveInput();
-    const pStaminaMult = 0.8 + 0.2 * (this.playerState.stamina / 100);
-    const pSpeed = this.playerState.params.moveSpeed * pStaminaMult;
-    this.playerState.vx = THREE.MathUtils.damp(this.playerState.vx, move.x * pSpeed, 14, dt);
-    this.playerState.vz = THREE.MathUtils.damp(this.playerState.vz, move.z * pSpeed, 14, dt);
+    const pFatigue = getFatigueFactor(this.playerState.stamina);
+    const pSpeed = this.playerState.params.moveSpeed * pFatigue.speedMult;
+    this.playerState.vx = THREE.MathUtils.damp(this.playerState.vx, move.x * pSpeed, 9.2, dt);
+    this.playerState.vz = THREE.MathUtils.damp(this.playerState.vz, move.z * pSpeed, 9.2, dt);
     this.playerState.x += this.playerState.vx * dt;
     this.playerState.z += this.playerState.vz * dt;
 
-    // Heroic lunge offset glide
+    // Smooth lunge offset glide
     if (this.playerState.lungeTimer > 0) {
       this.playerState.lungeTimer -= dt;
-      this.playerState.x += this.playerState.lungeDx * (dt / 0.2);
-      this.playerState.z += this.playerState.lungeDz * (dt / 0.2);
+      this.playerState.x += this.playerState.lungeDx * (dt / 0.24);
+      this.playerState.z += this.playerState.lungeDz * (dt / 0.24);
     }
 
     // Clamp player strictly to legal service box while serving, or full court apron during rally
@@ -1964,9 +2132,15 @@ export class BadmintonEngine {
       this.playerState.z = THREE.MathUtils.clamp(this.playerState.z, 0.58, COURT_HALF_L + 1.0);
     }
 
-    // Regenerate player stamina gently when moving slowly or standing
+    // Active running drains physical stamina; standing/resting recovers it
     const pMoveMag = Math.hypot(this.playerState.vx, this.playerState.vz);
-    if (pMoveMag < 1.8) {
+    if (this.rallyState === 'rally' && pMoveMag > 1.85) {
+      const sprintFrac = Math.min(1, pMoveMag / Math.max(1, this.playerState.params.moveSpeed));
+      this.playerState.stamina = Math.max(
+        5,
+        this.playerState.stamina - sprintFrac * 4.4 * this.playerState.params.staminaDrain * dt,
+      );
+    } else if (pMoveMag < 1.25) {
       this.playerState.stamina = Math.min(
         100,
         this.playerState.stamina + this.playerState.params.staminaRegen * dt,
@@ -1976,7 +2150,7 @@ export class BadmintonEngine {
     // Player gravity / jump arc + landing dust puff
     if (this.playerState.y > 0 || this.playerState.vy > 0) {
       this.playerState.y += this.playerState.vy * dt;
-      this.playerState.vy -= 18.5 * dt;
+      this.playerState.vy -= 14.2 * dt;
       if (this.playerState.y <= 0) {
         this.playerState.y = 0;
         if (this.playerState.vy < -2.2) {
@@ -2110,12 +2284,12 @@ export class BadmintonEngine {
     const ai = this.aiState;
     const diffMult =
       this.mode === 'practice'
-        ? 1.05
+        ? 0.92
         : this.difficulty === 'easy'
-          ? 0.72
+          ? 0.7
           : this.difficulty === 'medium'
-            ? 0.92
-            : 1.06;
+            ? 0.86
+            : 0.98;
 
     // Return to neutral base position when shuttle is flying away or serving
     let goalX = 0;
@@ -2135,27 +2309,35 @@ export class BadmintonEngine {
     const dx = goalX - ai.x;
     const dz = goalZ - ai.z;
     const dist = Math.hypot(dx, dz);
-    const maxSpd = ai.params.moveSpeed * diffMult * (0.78 + 0.22 * (ai.stamina / 100));
+    const aiFatigue = getFatigueFactor(ai.stamina);
+    const maxSpd = ai.params.moveSpeed * diffMult * aiFatigue.speedMult;
 
     if (dist > 0.08) {
-      const spd = Math.min(maxSpd, dist * 7.5);
-      ai.vx = THREE.MathUtils.damp(ai.vx, (dx / dist) * spd, 12, dt);
-      ai.vz = THREE.MathUtils.damp(ai.vz, (dz / dist) * spd, 12, dt);
+      const spd = Math.min(maxSpd, dist * 5.2);
+      ai.vx = THREE.MathUtils.damp(ai.vx, (dx / dist) * spd, 8.4, dt);
+      ai.vz = THREE.MathUtils.damp(ai.vz, (dz / dist) * spd, 8.4, dt);
     } else {
-      ai.vx = THREE.MathUtils.damp(ai.vx, 0, 12, dt);
-      ai.vz = THREE.MathUtils.damp(ai.vz, 0, 12, dt);
+      ai.vx = THREE.MathUtils.damp(ai.vx, 0, 8.4, dt);
+      ai.vz = THREE.MathUtils.damp(ai.vz, 0, 8.4, dt);
     }
 
     ai.x = THREE.MathUtils.clamp(ai.x + ai.vx * dt, -3.5, 3.5);
     ai.z = THREE.MathUtils.clamp(ai.z + ai.vz * dt, -COURT_HALF_L - 0.85, -0.58);
 
-    if (Math.hypot(ai.vx, ai.vz) < 1.8) {
+    const aiMoveMag = Math.hypot(ai.vx, ai.vz);
+    if (this.rallyState === 'rally' && aiMoveMag > 1.85) {
+      const aiSprintFrac = Math.min(1, aiMoveMag / Math.max(1, ai.params.moveSpeed));
+      ai.stamina = Math.max(
+        5,
+        ai.stamina - aiSprintFrac * 4.2 * ai.params.staminaDrain * dt,
+      );
+    } else if (aiMoveMag < 1.25) {
       ai.stamina = Math.min(100, ai.stamina + ai.params.staminaRegen * dt);
     }
 
     if (ai.y > 0 || ai.vy > 0) {
       ai.y += ai.vy * dt;
-      ai.vy -= 18.5 * dt;
+      ai.vy -= 14.2 * dt;
       if (ai.y <= 0) {
         ai.y = 0;
         if (ai.vy < -2.2) {
@@ -2180,12 +2362,23 @@ export class BadmintonEngine {
       if (reachDist < 1.65 && lowEnough && descendingOrNear) {
         const isBk = this.isBackhandSide('ai');
         let shot = this.aiPlannedShot;
-        if (shot === 'smash' && this.shuttlePos.y < 1.65) {
-          shot = 'drive';
+        if (shot !== 'special') {
+          shot = this.resolveRealisticShot(
+            shot,
+            this.shuttlePos.y,
+            Math.abs(this.shuttlePos.z),
+            this.lastShotType,
+          ).type;
+        } else if (this.lastShotType === 'smash' && this.shuttlePos.y < 1.35) {
+          shot = 'lift';
         }
-        const jumpSmash = shot === 'smash' && this.shuttlePos.y > 1.85 && this.difficulty !== 'easy';
+        const jumpSmash =
+          shot === 'smash' &&
+          this.shuttlePos.y > 1.85 &&
+          ai.stamina >= 18 &&
+          this.difficulty !== 'easy';
         if (jumpSmash) {
-          ai.vy = ai.params.jumpVelocity * 0.88;
+          ai.vy = ai.params.jumpVelocity * (0.76 + 0.24 * aiFatigue.powerMult);
         }
         // Smart horizontal aim away from player
         const aimSide = this.playerState.x >= 0 ? -1 : 1;
@@ -2531,9 +2724,9 @@ export class BadmintonEngine {
       rig.rightKnee.rotation.x = THREE.MathUtils.damp(rig.rightKnee.rotation.x, 0.28, 18, dt);
       rig.pelvis.rotation.z = THREE.MathUtils.damp(rig.pelvis.rotation.z, -0.05 * sideSign, 14, dt);
       torsoPitchTarget = 0.36;
-    } else if (moveSpeed > 0.35) {
-      state.walkPhase += dt * (8.5 + moveSpeed * 1.45);
-      const stride = Math.min(0.76, moveSpeed * 0.115);
+    } else if (moveSpeed > 0.3) {
+      state.walkPhase += dt * (5.8 + moveSpeed * 1.25);
+      const stride = Math.min(0.76, moveSpeed * 0.145);
       const legWave = Math.sin(state.walkPhase) * stride;
       const bounce = Math.abs(Math.cos(state.walkPhase)) * 0.042;
       const kneeExtra = squashDip * 2.2;
@@ -2599,10 +2792,17 @@ export class BadmintonEngine {
       rig.rightAnkle.rotation.x = THREE.MathUtils.damp(rig.rightAnkle.rotation.x, -rKneeA, 22, dt);
     }
 
-    // Apply torso pitch with secondary spring inertia lag
+    // Visible physical fatigue: heavier panting heave & slightly slumped shoulders below 55% stamina
+    const fatigueRatio = THREE.MathUtils.clamp((55 - state.stamina) / 45, 0, 1);
+    const breathHeave =
+      fatigueRatio > 0
+        ? Math.sin(this.elapsed * (4.2 + fatigueRatio * 3.8)) * fatigueRatio * 0.065
+        : 0;
+
+    // Apply torso pitch with secondary spring inertia lag & fatigue slump
     rig.torso.rotation.x = THREE.MathUtils.damp(
       rig.torso.rotation.x,
-      torsoPitchTarget + state.secPitch * 0.65,
+      torsoPitchTarget + state.secPitch * 0.65 + fatigueRatio * 0.14 + breathHeave,
       12,
       dt,
     );
@@ -2734,6 +2934,26 @@ export class BadmintonEngine {
           : THREE.MathUtils.lerp(0.46 * sideSign, -0.46 * sideSign, whip);
         rig.leftArm.rotation.set(-0.62, 0, 0.48 * sideSign);
         rig.leftForearm.rotation.x = -0.58;
+      } else if (state.swingType === 'lift') {
+        // Underhand scoop lifting the shuttle high from near the net to the back baseline
+        rig.rightArm.rotation.set(
+          THREE.MathUtils.lerp(0.62, -1.78, whip) + ikPitchBias * 0.35,
+          (state.swingBackhand ? -0.58 : 0.24) * sideSign + ikSideBias * 0.38,
+          -0.14 * sideSign,
+        );
+        rig.rightForearm.rotation.x = THREE.MathUtils.lerp(-0.22, -0.58, Math.max(0, whip));
+        rig.racketWrist.rotation.x = THREE.MathUtils.lerp(-0.45, 0.68, Math.max(0, whip));
+        rig.torso.rotation.x = THREE.MathUtils.damp(
+          rig.torso.rotation.x,
+          THREE.MathUtils.lerp(0.36, 0.06, Math.max(0, whip)),
+          16,
+          dt,
+        );
+        rig.torso.rotation.y = state.swingBackhand
+          ? THREE.MathUtils.lerp(-0.34 * sideSign, 0.3 * sideSign, whip)
+          : THREE.MathUtils.lerp(0.3 * sideSign, -0.26 * sideSign, whip);
+        rig.leftArm.rotation.set(0.18, 0, 0.38 * sideSign);
+        rig.leftForearm.rotation.x = -0.45;
       } else {
         // Clear / serve crisp upward whip aimed via IK
         rig.rightArm.rotation.set(

@@ -129,11 +129,11 @@ export function TouchControls({
 
       {/* Right Thumb: Ergonomic Multi-Touch Shot Cluster */}
       <div
-        className={`pointer-events-auto relative w-[216px] h-[174px] touch-none ${
-          compact ? 'scale-[0.84] origin-bottom-right' : ''
+        className={`pointer-events-auto relative w-[232px] h-[182px] touch-none ${
+          compact ? 'scale-[0.82] origin-bottom-right' : ''
         }`}
       >
-        {/* Special (top-left of cluster) */}
+        {/* Special (top-middle-left) */}
         <button
           type="button"
           onPointerDown={(e) => {
@@ -142,7 +142,7 @@ export function TouchControls({
           }}
           disabled={!energyReady}
           aria-label="Jurus Spesial"
-          className="absolute top-0 left-9 w-13 h-13 rounded-full border-2 flex flex-col items-center justify-center text-[10px] font-extrabold tracking-tight transition-transform active:scale-90 disabled:opacity-35 touch-none cursor-pointer"
+          className="absolute top-0 left-[68px] w-[50px] h-[50px] rounded-full border-2 flex flex-col items-center justify-center text-[9px] font-extrabold tracking-tight transition-transform active:scale-90 disabled:opacity-35 touch-none cursor-pointer"
           style={
             energyReady
               ? {
@@ -161,24 +161,34 @@ export function TouchControls({
           <span className="leading-none mt-0.5">SPCL</span>
         </button>
 
-        {/* Drive (mid-left, straight flat shot) */}
-        <button
-          type="button"
-          onPointerDown={(e) => fireShot(e, 'drive')}
-          aria-label="Pukulan Drive"
-          className="absolute top-[54px] left-0 w-13 h-13 rounded-full bg-cyan-600/85 active:bg-cyan-500 border-2 border-cyan-200/75 text-white text-[10px] font-extrabold tracking-tight flex items-center justify-center active:scale-90 transition-transform touch-none cursor-pointer"
-        >
-          DRIVE
-        </button>
-
         {/* Clear (top-right) */}
         <button
           type="button"
           onPointerDown={(e) => fireShot(e, 'clear')}
           aria-label="Pukulan Clear"
-          className="absolute top-0 right-1 w-14 h-14 rounded-full bg-sky-600/85 active:bg-sky-500 border-2 border-sky-200/70 text-white text-[11px] font-extrabold tracking-tight flex items-center justify-center active:scale-90 transition-transform touch-none cursor-pointer"
+          className="absolute top-0 right-[6px] w-[52px] h-[52px] rounded-full bg-sky-600/85 active:bg-sky-500 border-2 border-sky-200/70 text-white text-[10px] font-extrabold tracking-tight flex items-center justify-center active:scale-90 transition-transform touch-none cursor-pointer"
         >
           CLEAR
+        </button>
+
+        {/* Drive (mid-left, flat straight shot) */}
+        <button
+          type="button"
+          onPointerDown={(e) => fireShot(e, 'drive')}
+          aria-label="Pukulan Drive"
+          className="absolute top-[56px] left-[16px] w-[50px] h-[50px] rounded-full bg-cyan-600/85 active:bg-cyan-500 border-2 border-cyan-200/75 text-white text-[10px] font-extrabold tracking-tight flex items-center justify-center active:scale-90 transition-transform touch-none cursor-pointer"
+        >
+          DRIVE
+        </button>
+
+        {/* Lift (mid-center, raise shuttle high from net to backcourt) */}
+        <button
+          type="button"
+          onPointerDown={(e) => fireShot(e, 'lift')}
+          aria-label="Pukulan Lift Angkat Belakang"
+          className="absolute top-[58px] left-[86px] w-[50px] h-[50px] rounded-full bg-indigo-600/85 active:bg-indigo-500 border-2 border-indigo-200/75 text-white text-[10px] font-extrabold tracking-tight flex items-center justify-center active:scale-90 transition-transform touch-none cursor-pointer"
+        >
+          LIFT
         </button>
 
         {/* Net (bottom-left) */}
@@ -186,7 +196,7 @@ export function TouchControls({
           type="button"
           onPointerDown={(e) => fireShot(e, 'net')}
           aria-label="Pukulan Net"
-          className="absolute bottom-0 left-6 w-12 h-12 rounded-full bg-slate-700/85 active:bg-slate-600 border-2 border-slate-300/60 text-white text-[10px] font-extrabold tracking-tight flex items-center justify-center active:scale-90 transition-transform touch-none cursor-pointer"
+          className="absolute bottom-0 left-0 w-12 h-12 rounded-full bg-slate-700/85 active:bg-slate-600 border-2 border-slate-300/60 text-white text-[10px] font-extrabold tracking-tight flex items-center justify-center active:scale-90 transition-transform touch-none cursor-pointer"
         >
           NET
         </button>
@@ -196,7 +206,7 @@ export function TouchControls({
           type="button"
           onPointerDown={(e) => fireShot(e, 'drop')}
           aria-label="Pukulan Drop"
-          className="absolute bottom-1 left-[86px] w-13 h-13 rounded-full bg-teal-600/85 active:bg-teal-500 border-2 border-teal-200/70 text-white text-[10px] font-extrabold tracking-tight flex items-center justify-center active:scale-90 transition-transform touch-none cursor-pointer"
+          className="absolute bottom-0 left-[72px] w-[50px] h-[50px] rounded-full bg-teal-600/85 active:bg-teal-500 border-2 border-teal-200/70 text-white text-[10px] font-extrabold tracking-tight flex items-center justify-center active:scale-90 transition-transform touch-none cursor-pointer"
         >
           DROP
         </button>
@@ -206,7 +216,7 @@ export function TouchControls({
           type="button"
           onPointerDown={(e) => fireShot(e, 'smash')}
           aria-label="Pukulan Smash"
-          className="absolute bottom-1 right-0 w-[68px] h-[68px] rounded-full bg-rose-600/95 active:bg-rose-500 border-2 border-rose-200 text-white text-xs font-extrabold tracking-wide shadow-lg flex items-center justify-center active:scale-90 transition-transform touch-none cursor-pointer"
+          className="absolute bottom-0 right-0 w-[68px] h-[68px] rounded-full bg-rose-600/95 active:bg-rose-500 border-2 border-rose-200 text-white text-xs font-extrabold tracking-wide shadow-lg flex items-center justify-center active:scale-90 transition-transform touch-none cursor-pointer"
         >
           SMASH
         </button>
